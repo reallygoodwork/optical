@@ -102,6 +102,10 @@ export class NodeBackend implements Backend {
     return { width: m.width, height: m.height };
   }
 
+  async measureLayout(node: TNode, o: { width: number; height: number; images?: ImageBytes[]; css?: string[] }) {
+    return (await this.renderer.measure(node as any, { width: o.width, height: o.height, images: o.images, css: o.css } as any)) as any;
+  }
+
   renderAnimation(frames: TNode[], o: { width: number; height: number; fps: number; durations?: number[]; format: "gif" | "apng" | "webp"; dpr?: number; quality?: number; images?: ImageBytes[]; css?: string[] }) {
     return this.renderer.renderAnimation({
       scenes: frames.map((node, i) => ({ node: node as any, durationMs: o.durations?.[i] ?? Math.round(((i + 1) * 1000) / o.fps) - Math.round((i * 1000) / o.fps) })),

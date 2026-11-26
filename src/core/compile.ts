@@ -52,12 +52,19 @@ function transformCss(p: Pose): Record<string, unknown> {
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const r4 = (n: number) => Math.round(n * 10000) / 10000;
 
+/**
+ * Called for every node that represents a layer while a frame compiles: "box" is the layer's own
+ * box (geometry, background, transform), "text" is the text node inside a text layer. The layout
+ * report uses this to map Takumi's measured tree back to layer ids.
+ */
+export type LayerTagger = (node: TNode, layerId: string, role: "box" | "text") => void;
+
 /** Build the Takumi node tree for the frame at scene time `t` (seconds). */
-export function compileFrame(ps: PreparedScene, t: number, media: FrameMedia): TNode {
+export function compileFrame(ps: PreparedScene, t: number, media: FrameMedia, tag?: LayerTagger): TNode {
   const { scene, brand, width: W, height: H } = ps;
   const children: TNode[] = [];
   for (const pl of ps.layers) {
-    const n = layerNode(pl, ps, t, media, true);
+    const n = layerNode(pl, ps, t, media, true, tag);
     if (n) children.push(n);
   }
   return {
@@ -82,7 +89,7 @@ function visible(pl: PreparedLayer, t: number, ps: PreparedScene) {
   return t + eps >= pl.start && t < pl.end - eps;
 }
 
-function layerNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, top: boolean): TNode | null {
+function layerNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, top: boolean, tag?: LayerTagger): TNode | null {
   const { brand, width: W, height: H } = ps;
   const l = pl.layer;
   const inTime = visible(pl, t, ps);
@@ -92,7 +99,7 @@ function layerNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: Frame
   if (!inTime) pose.opacity = 0;
 
   const box = boxStyle(l, W, H, brand, top);
-  const inner = contentNode(pl, ps, t, media, pose);
+  const inner = contentNode(pl, ps, t, media, pose, tag);
   const look: Record<string, unknown> = {
     ...paint(l.background),
     ...(l.radius !== undefined ? { borderRadius: typeof l.radius === "number" ? l.radius : l.radius, overflow: "hidden" } : {}),
@@ -102,6 +109,7 @@ function layerNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: Frame
     ...(l.style ?? {}),
   };
   const boxNode: TNode = { type: "container", style: { display: "flex", ...box.inner, ...look }, children: inner ? [inner] : [] };
+  tag?.(boxNode, pl.id, "box");
   if (box.outer) return { type: "container", style: box.outer, children: [boxNode] };
   return boxNode;
 }
@@ -134,7 +142,7 @@ function boxStyle(l: Layer, W: number, H: number, brand: Brand, top: boolean) {
   return { inner: { position: "absolute", left: 0, top: 0, width: W, height: H } };
 }
 
-function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, pose: Pose): TNode | null {
+function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, pose: Pose, tag?: LayerTagger): TNode | null {
   const l = pl.layer;
   const { brand, scene } = ps;
   switch (l.type) {
@@ -145,10 +153,7 @@ function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: Fra
       if (pose.chars < 1) text = text.slice(0, Math.round(text.length * pose.chars));
       const pos = l.position ?? "";
       const vAlign = pos.includes("bottom") ? "flex-end" : pos.includes("top") ? "flex-start" : l.height !== undefined ? "center" : "flex-start";
-      return {
-        type: "container",
-        style: { display: "flex", flexDirection: "column", justifyContent: vAlign, width: "100%", height: "100%" },
-        children: [{
+      const textNode: TNode = {
           type: "text",
           text: text || "​",
           style: {
@@ -162,7 +167,12 @@ function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: Fra
             ...(fitMode === "line" ? { whiteSpace: "nowrap", textFit: "shrink" } : {}),
             width: "100%",
           },
-        }],
+        };
+      tag?.(textNode, pl.id, "text");
+      return {
+        type: "container",
+        style: { display: "flex", flexDirection: "column", justifyContent: vAlign, width: "100%", height: "100%" },
+        children: [textNode],
       };
     }
     case "image":
@@ -194,7 +204,7 @@ function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: Fra
     }
     case "group": {
       const dir = l.layout === "row" ? "row" : "column";
-      const kids = (pl.children ?? []).map((c) => layerNode(c, ps, t, media, false)).filter(Boolean) as TNode[];
+      const kids = (pl.children ?? []).map((c) => layerNode(c, ps, t, media, false, tag)).filter(Boolean) as TNode[];
       const stack = l.layout === "stack";
       return {
         type: "container",

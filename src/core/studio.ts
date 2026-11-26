@@ -1,5 +1,6 @@
 import type { Backend, BaseVideo, ImageBytes, VideoReader } from "./backend.js";
-import { compileFrame, measureNode, type RgbaImage, type TNode } from "./compile.js";
+import { compileFrame, measureNode, type LayerTagger, type RgbaImage, type TNode } from "./compile.js";
+import { buildLayoutReport, type LayoutReport } from "./layout.js";
 import { hashValue } from "./hash.js";
 import { settleTime } from "./motion.js";
 import { allLayers, parseBrand, prepare, type PreparedLayer, type PreparedScene } from "./prepare.js";
@@ -183,6 +184,24 @@ export class Studio {
     const meta = { format, mime, ext, width: Math.round(ps.width * outScale), height: Math.round(ps.height * outScale), duration, frames, key: cacheKey, engine: this.backend.name };
     await this.cacheSet(cacheKey, { data, meta });
     return { ...meta, data, scene: ps.scene, cached: false, ms: now() - t0 };
+  }
+
+  /**
+   * Where everything landed, without rendering pixels: each layer's box, what it draws, how far it
+   * overflows its box or the canvas, and for text the rendered lines, size and whether it shrank.
+   * Use it to check copy fits, catch orphans and overlaps, or let an agent reason about a layout.
+   */
+  async layout(input: RenderInput, options: { at?: number; size?: SizeInput } = {}): Promise<LayoutReport> {
+    if (!this.backend.measureLayout) throw new Error(`The ${this.backend.name} backend can't measure layouts.`);
+    const scene = this.scene(input, options.size);
+    await this.ensureFonts();
+    const ps = await this.prepare(scene, { defaultDuration: 0 });
+    const images = await this.loadImages(ps);
+    const t = this.heroTime(ps, options.at);
+    const tags = new Map<TNode, { id: string; role: "box" | "text" }>();
+    const node = await this.frameAt(ps, t, 1, undefined, (n, id, role) => tags.set(n, { id, role }));
+    const measured = await this.backend.measureLayout(node, { width: ps.width, height: ps.height, images, css: ps.css });
+    return buildLayoutReport(ps, node, measured, tags, t);
   }
 
   /** Same scene in many sizes/formats at once. Layout reflows: use positions and % sizes. */
@@ -374,7 +393,7 @@ export class Studio {
   }
 
   /** Frame node at time t, fetching single video frames on demand (for stills). */
-  private async frameAt(ps: PreparedScene, t: number, scale: number, prefetched?: Map<string, RgbaImage | null>): Promise<TNode> {
+  private async frameAt(ps: PreparedScene, t: number, scale: number, prefetched?: Map<string, RgbaImage | null>, tag?: LayerTagger): Promise<TNode> {
     const frames = new Map<string, RgbaImage | null>();
     await Promise.all(
       ps.videos.map(async (pl) => {
@@ -388,7 +407,7 @@ export class Studio {
       }),
     );
     const srcs = ps.sources.length ? await this.sourceFrames(ps, t, Math.round(t * ps.fps), scale) : null;
-    return compileFrame(ps, t, { video: (id) => frames.get(id), source: (id) => srcs?.get(id) });
+    return compileFrame(ps, t, { video: (id) => frames.get(id), source: (id) => srcs?.get(id) }, tag);
   }
 
   private frameRange(ps: PreparedScene, o: RenderOptions): [number, number] {

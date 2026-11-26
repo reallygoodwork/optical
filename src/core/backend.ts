@@ -1,3 +1,4 @@
+import type { MeasuredNode } from "./layout.js";
 import type { TNode, RgbaImage } from "./compile.js";
 import type { MediaInfo } from "./prepare.js";
 
@@ -116,6 +117,8 @@ export interface Backend {
   render(node: TNode, opts: RenderFrameOptions): Promise<Uint8Array>;
   renderSvg(node: TNode, opts: { width: number; height: number; images?: ImageBytes[]; css?: string[] }): Promise<string>;
   measure(node: TNode): Promise<{ width: number; height: number }>;
+  /** Full layout of a frame: every node's box and every text line. Powers `studio.layout`. */
+  measureLayout?(node: TNode, opts: { width: number; height: number; images?: ImageBytes[]; css?: string[] }): Promise<MeasuredNode>;
   renderAnimation(frames: TNode[], opts: { width: number; height: number; fps: number; /** ms per frame; defaults to 1000/fps */ durations?: number[]; format: AnimFormat; dpr?: number; quality?: number; images?: ImageBytes[]; css?: string[] }): Promise<Uint8Array>;
   pdf(pages: TNode[], opts: { width: number; height: number; images?: ImageBytes[]; title?: string; css?: string[] }): Promise<Uint8Array>;
   openVideo(src: string, opts: VideoReadOptions): Promise<VideoReader>;

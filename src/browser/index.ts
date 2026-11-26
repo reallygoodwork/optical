@@ -115,6 +115,11 @@ export class BrowserBackend implements Backend {
     return { width: m.width, height: m.height };
   }
 
+  async measureLayout(node: TNode, o: { width: number; height: number; images?: ImageBytes[]; css?: string[] }) {
+    const { renderer } = await this.takumi;
+    return (await renderer.measure(node as any, { width: o.width, height: o.height, images: o.images, css: o.css } as any)) as any;
+  }
+
   async renderAnimation(frames: TNode[], o: { width: number; height: number; fps: number; durations?: number[]; format: "gif" | "apng" | "webp"; dpr?: number; quality?: number; images?: ImageBytes[]; css?: string[] }) {
     const { renderer } = await this.takumi;
     const dpr = o.dpr ?? 1;

@@ -20,6 +20,15 @@ test("tokens resolve whole values, embedded values and brand self-references", (
   assert.deepEqual(missing, ["$colors.nope"]);
 });
 
+test("text layer copy is never treated as tokens", async () => {
+  const { prepare } = await import("../src/core/prepare.js");
+  const ps = await prepare({ layers: [{ type: "text", text: "Only $39 — and $colors.ink stays", color: "$colors.ink" }] } as Scene, brand, { probe: async () => ({ duration: 0, width: 0, height: 0, hasAudio: false, hasVideo: false }) }, { strictTokens: true }).catch((e: Error) => e);
+  assert.ok(!(ps instanceof Error), String(ps));
+  const layer = (ps as any).layers[0].layer;
+  assert.equal(layer.text, "Only $39 — and $colors.ink stays");
+  assert.equal(layer.color, "#111111");
+});
+
 test("sizes: presets, WxH strings and objects", () => {
   assert.deepEqual(resolveSize("instagram-story"), { width: 1080, height: 1920 });
   assert.deepEqual(resolveSize("640x480"), { width: 640, height: 480 });

@@ -132,7 +132,9 @@ function resolveDeep<T>(v: T, brand: Brand, missing: string[]): T {
   if (Array.isArray(v)) return v.map((x) => resolveDeep(x, brand, missing)) as T;
   if (v && typeof v === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, val] of Object.entries(v)) out[k] = k === "node" ? val : resolveDeep(val, brand, missing);
+    // A text layer's copy is content, not styling: "$39" or "$colors" in a headline must survive verbatim.
+    const isText = (v as Record<string, unknown>).type === "text";
+    for (const [k, val] of Object.entries(v)) out[k] = k === "node" || (isText && k === "text") ? val : resolveDeep(val, brand, missing);
     return out as T;
   }
   return v;
