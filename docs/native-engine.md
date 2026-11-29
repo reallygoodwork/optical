@@ -13,15 +13,30 @@ The CLI and MCP server use it automatically once it is built. Set `OPTICAL_ENGIN
 
 ## Build
 
-The engine needs Rust (1.91+) and the libx264 headers:
+The engine needs Rust (1.91+). There are two flavours:
 
 ```bash
-sudo apt-get install -y libx264-dev ffmpeg   # ffmpeg is still used to decode source video and mix audio
+# Default: x264 (best compression) with OpenH264 as the fallback.
+sudo apt-get install -y libx264-dev ffmpeg   # x264 headers to build; ffmpeg still decodes source video and mixes audio
 npm run build:engine                         # → engine/optical-engine.node
+
+# Permissive: OpenH264 only. No GPL code in the binary, no libx264 needed anywhere.
+npm run build:engine:permissive
+
 npm run test:native                          # output parity against the legacy engine
 ```
 
-Without the built addon, `createNativeStudio` throws a clear error and `nativeAvailable()` returns `false`.
+**Choosing the encoder at runtime.** `backend: { encoder }`, or env `OPTICAL_ENCODER`, takes `"auto"`, `"x264"` or `"openh264"`.
+
+`"auto"` (the default) uses x264 when two things are true: the engine was built with it, and `libx264.so.<build>` is installed on the machine. Otherwise it uses OpenH264.
+
+x264 is opened at runtime rather than linked. An engine built with x264 still loads on a machine without libx264; it just encodes with OpenH264 there. Only the exact x264 ABI build the engine was compiled against is accepted.
+
+Two diagnostics:
+- `loadEngine().encoders()` lists what's usable on this machine.
+- `OPTICAL_DISABLE_X264=1` simulates a machine without libx264.
+
+Without the built addon, `createNativeStudio` throws a clear error and `nativeAvailable()` returns `false`. The CLI then falls back to the legacy engine.
 
 ## What changed, and why
 
@@ -65,6 +80,7 @@ Unchanged: stills (PNG/JPEG/WebP) are byte-identical to legacy because both use 
 | `compositor` | `OPTICAL_COMPOSITOR` | `true` | Composite cached layers instead of rasterizing whole frames |
 | `bframes` | | 0 VFR / 3 CFR | x264 B-frames |
 | `x264Preset` | | `veryfast` | x264 preset |
+| `encoder` | `OPTICAL_ENCODER` | `auto` | `x264`, `openh264`, or `auto` (x264 if built in and installed) |
 | | `OPTICAL_MMAP_THRESHOLD_KB` | 4096 | glibc mmap threshold (see above) |
 
 ## Benchmarks
@@ -161,6 +177,22 @@ Next steps, in order of expected payoff:
 3. **Native video decode** (FFmpeg's libraries in-process, or hardware decode), to drop the remaining ffmpeg subprocesses.
 4. **SIMD compositing / GPU compositing.** Compositing is bandwidth-bound per layer. Banding already keeps rows in cache, so further gains need wider vectors or the GPU.
 
-## Licensing note
+## Licensing
 
-libx264 is GPL-2.0. The engine links it dynamically from the system. The source in this repository stays MIT, but a *distributed binary* of the addon is a combined work with a GPL library. Before shipping prebuilt `.node` files, either distribute them under GPL terms, license x264 commercially, or add a permissively licensed encoder backend (e.g. OpenH264, BSD).
+| Build | H.264 encoder | Licence of the binary you can distribute |
+|---|---|---|
+| `npm run build:engine:permissive` | OpenH264 (Cisco, BSD-2-Clause), compiled from source | Permissive (MIT + BSD notices). No GPL code. |
+| `npm run build:engine` | x264, opened at runtime, plus OpenH264 | The binary contains bindings to x264 and loads it, so treat distributed binaries as GPL-2.0, or license x264 commercially. |
+
+The libraries' licences cover the code. **H.264 patents** are a separate matter and apply to every H.264 encoder, including ffmpeg's. Generating video on your own servers is the usual low-risk case. Shipping an encoder in a product at volume is where pool licensing comes in.
+
+Cisco covers OpenH264 royalties only for its *prebuilt* binaries downloaded at runtime. The OpenH264 crate supports that mode (`libloading` feature), but this engine compiles from source. Get legal advice before distributing at scale.
+
+**Measured trade-off** (same scenes; SSIM is against the legacy encode):
+
+| | x264 | OpenH264 |
+|---|---:|---:|
+| Story MP4, 6 s 1080×1920, text motion | 366 ms · 54 KB · 0.9996 | 290 ms · 77 KB · 0.9994 |
+| Story MP4 with video background | 2.29 s · 1.08 MB · 0.994 | 2.28 s · 1.29 MB · 0.993 |
+
+OpenH264 encodes Constrained Baseline: no B-frames and no CABAC. That makes files 20–40% larger at the same quality, at similar or better speed.

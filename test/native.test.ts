@@ -231,3 +231,63 @@ describe("native engine", { skip: !nativeAvailable() && "native engine not built
     assert.equal(m.jobs, 0);
   });
 });
+
+/**
+ * OpenH264 (BSD) path: what a build without x264 (`npm run build:engine:permissive`), or a
+ * machine without libx264, encodes with. Larger files than x264, same structure and timing.
+ */
+describe("native engine, OpenH264 encoder", { skip: !nativeAvailable() && "native engine not built" }, () => {
+  let h264: NodeStudio, legacy: NodeStudio;
+  before(async () => {
+    const brand = await loadBrand("examples/brand/brand.json");
+    h264 = createNativeStudio({ brand, memoryCacheMB: 0, backend: { encoder: "openh264" } });
+    legacy = createNodeStudio({ brand, memoryCacheMB: 0 });
+    await Promise.all([h264.warm(), legacy.warm()]);
+  });
+
+  test("text motion: Constrained Baseline, same duration and frames, SSIM ≥ 0.99", async () => {
+    const [a, b] = await Promise.all([h264.render(story, { format: "mp4" }), legacy.render(story, { format: "mp4" })]);
+    const v = probe(a.data).streams.find((s: any) => s.codec_type === "video");
+    assert.equal(v.codec_name, "h264");
+    assert.match(v.profile, /Baseline/);
+    assert.equal(v.color_space, "bt709");
+    assert.ok(Math.abs(Number(probe(a.data).format.duration) - 6) < 0.02);
+    assert.equal(cfrFrames(a.data, 30), cfrFrames(b.data, 30));
+    const s = ssim(a.data, b.data, 30);
+    assert.ok(s >= 0.99, `SSIM ${s}`);
+    assert.ok(a.data.byteLength <= b.data.byteLength * 1.6, `openh264 ${a.data.byteLength} B vs legacy ${b.data.byteLength} B`);
+  });
+
+  test("background video: SSIM ≥ 0.98, every frame coded", async () => {
+    const input = { template: "announcement", props: { headline: "Launch day", media: CLIP } };
+    const [a, b] = await Promise.all([h264.render(input, { format: "mp4" }), legacy.render(input, { format: "mp4" })]);
+    assert.equal(Number(probe(a.data).streams.find((s: any) => s.codec_type === "video").nb_read_frames), 180);
+    const s = ssim(a.data, b.data, 30);
+    assert.ok(s >= 0.98, `SSIM ${s}`);
+  });
+
+  test("re-encode keeps duration; chunked render + join", async () => {
+    const input = { template: "quote-card", props: { quote: "BSD all the way down." } };
+    const r = await h264.render(input, { format: "mp4" });
+    const out = join(tmp, "re-openh264.mp4");
+    execFileSync("ffmpeg", ["-v", "error", "-y", "-i", file(r.data, "mp4"), "-c:v", "libx264", "-preset", "ultrafast", out]);
+    const d = Number(JSON.parse(execFileSync("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", out]).toString()).format.duration);
+    assert.ok(Math.abs(d - 5) < 0.05, `re-encoded duration ${d}`);
+    const { ranges, frames } = await (h264 as any).plan(input, 3);
+    const chunks = await Promise.all(ranges.map((fr: [number, number]) => h264.render(input, { format: "mp4", frames: fr }).then((x) => x.data)));
+    assert.equal(cfrFrames(await (h264 as any).join(input, chunks), 30), frames);
+  });
+
+  test("auto falls back to OpenH264 when libx264 isn't installed", () => {
+    const code = `
+      const { createNativeStudio, loadBrand, loadEngine } = await import(${JSON.stringify(new URL("../src/native/index.ts", import.meta.url).href)});
+      const studio = createNativeStudio({ brand: await loadBrand("examples/brand/brand.json"), memoryCacheMB: 0 });
+      const r = await studio.render({ template: "quote-card", props: { quote: "Fallback" } }, { format: "mp4" });
+      console.log(JSON.stringify({ encoders: loadEngine().encoders(), bytes: r.data.byteLength }));`;
+    const p = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", code], { env: { ...process.env, OPTICAL_DISABLE_X264: "1" } });
+    assert.equal(p.status, 0, p.stderr.toString());
+    const out = JSON.parse(p.stdout.toString().trim().split("\n").pop()!);
+    assert.deepEqual(out.encoders, ["openh264"]);
+    assert.ok(out.bytes > 1000);
+  });
+});

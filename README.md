@@ -231,7 +231,7 @@ import { createNativeStudio, loadBrand } from "@reallygoodwork/optical/native";
 const studio = createNativeStudio({ brand: await loadBrand("brand.json") });   // npm run build:engine first
 ```
 
-Build it with `npm run build:engine` (needs Rust and `libx264-dev`). The CLI and MCP server use it automatically when it's built. [docs/native-engine.md](docs/native-engine.md) covers the design, tuning knobs, benchmarks (`npm run bench`) and the parity tests (`npm run test:native`).
+Build it with `npm run build:engine` (needs Rust and `libx264-dev`), or `npm run build:engine:permissive` for an OpenH264-only build with no GPL code. When x264 isn't built in or installed, the engine encodes with OpenH264 automatically. The CLI and MCP server use it automatically when it's built. [docs/native-engine.md](docs/native-engine.md) covers the design, tuning knobs, benchmarks (`npm run bench`) and the parity tests (`npm run test:native`).
 
 ### On the user's device: `@reallygoodwork/optical/browser`
 

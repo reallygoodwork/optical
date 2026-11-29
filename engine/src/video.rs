@@ -3,7 +3,7 @@
 //! frame queue beyond what the caller keeps in flight.
 use crate::governor::{Permit, GOVERNOR};
 use crate::mp4::{mux, VideoTrack};
-use crate::x264::{Encoder, EncoderConfig};
+use crate::h264::{Encoder, EncoderConfig};
 use crate::yuv::I420;
 use crate::overlay::Overlay;
 use parking_lot::Mutex;
@@ -231,8 +231,8 @@ impl Video {
       width: self.cfg.width,
       height: self.cfg.height,
       timescale: self.cfg.fps,
-      sps: e.encoder.sps.clone(),
-      pps: e.encoder.pps.clone(),
+      sps: e.encoder.sps().to_vec(),
+      pps: e.encoder.pps().to_vec(),
       samples,
       end,
     };

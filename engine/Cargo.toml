@@ -20,9 +20,18 @@ rayon = "1"
 parking_lot = "0.12"
 mimalloc = "0.1.52"
 
+libloading = { version = "0.8", optional = true }
+openh264 = { version = "0.9", default-features = false, features = ["source"] }
+
 [build-dependencies]
 napi-build = "2"
-bindgen = "0.72"
+bindgen = { version = "0.72", optional = true }
+
+[features]
+# x264 (GPL-2.0, linked from the system's libx264) gives the best compression. Without it the
+# engine contains no GPL code and encodes with OpenH264 (BSD-2-Clause), compiled from source.
+default = ["x264"]
+x264 = ["dep:bindgen", "dep:libloading"]
 
 [profile.release]
 lto = "thin"

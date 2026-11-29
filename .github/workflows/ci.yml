@@ -60,6 +60,14 @@ jobs:
       - run: npm run build:engine
       - name: Output parity vs the legacy engine
         run: npm run test:native
+      # The x264-free build (no GPL code): must encode with OpenH264 and contain no libx264.
+      - name: Permissive build (OpenH264 only)
+        run: |
+          npm run build:engine:permissive
+          node -e "const m=require('./engine/optical-engine.node'); const e=new m.Engine().encoders(); if (e.join()!=='openh264') throw new Error('encoders: '+e)"
+          ! ldd engine/optical-engine.node | grep -q x264
+          node --import tsx --test --test-name-pattern="OpenH264" test/native.test.ts
+          npm run build:engine
       # Ratios against legacy on the same runner; no load test (it needs ~7 GB for legacy).
       - name: Speed thresholds
         run: node --import tsx bench/bench.ts --runs 3 --check bench/thresholds.json --stress 0 >> "$GITHUB_STEP_SUMMARY"

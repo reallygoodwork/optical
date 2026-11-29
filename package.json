@@ -84,7 +84,8 @@
     "build:engine": "cargo build --release --manifest-path engine/Cargo.toml && cp engine/target/release/liboptical_engine.so engine/optical-engine.node",
     "bench:legacy": "tsx scripts/bench.ts",
     "bench:check": "node --import tsx bench/bench.ts --runs 3 --check bench/thresholds.json",
-    "test:native": "node --import tsx --test test/native.test.ts"
+    "test:native": "node --import tsx --test test/native.test.ts",
+    "build:engine:permissive": "cargo build --release --no-default-features --manifest-path engine/Cargo.toml && cp engine/target/release/liboptical_engine.so engine/optical-engine.node"
   },
   "dependencies": {
     "@takumi-rs/core": "2.22.1",

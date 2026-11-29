@@ -25,12 +25,14 @@ export interface NativeEngine {
   tryReserve(bytes: number, job: boolean): Reservation | null;
   estimateVideoBytes(opts: Parameters<NativeEngine["openVideo"]>[0]): number;
   setMaxJobs(n: number): void;
+  /** H.264 encoders usable here, best first. */
+  encoders(): string[];
   joinMp4(chunks: Buffer[]): Buffer;
   registerFont(name: string, data: Buffer, weight?: number, italic?: boolean): void;
   putImage(src: string, data: Buffer): void;
   hasImage(src: string): boolean;
   render(nodeJson: string, opts: { width: number; height: number; dpr?: number; format: string; quality?: number; css?: string[]; timeMs?: number }, frames?: FrameIn[]): Promise<Buffer>;
-  openVideo(opts: { width: number; height: number; renderWidth: number; renderHeight: number; dpr?: number; fps: number; crf?: number; preset?: string; threads?: number; lookahead?: number; bframes?: number; keyint?: number; css?: string[]; inFlight?: number; baseArgs?: string[]; ffmpeg?: string }, reservation?: Reservation): Promise<NativeVideoJob>;
+  openVideo(opts: { width: number; height: number; renderWidth: number; renderHeight: number; dpr?: number; fps: number; crf?: number; preset?: string; threads?: number; lookahead?: number; bframes?: number; keyint?: number; css?: string[]; inFlight?: number; baseArgs?: string[]; ffmpeg?: string; encoder?: string }, reservation?: Reservation): Promise<NativeVideoJob>;
   setMemoryBudget(mb: number): void;
   memory(): { reservedMb: number; budgetMb: number; jobs: number; maxJobs: number };
 }
@@ -75,7 +77,12 @@ async function admit(engine: NativeEngine, bytes: number, job: boolean, signal?:
 export interface NativeBackendOptions extends NodeBackendOptions {
   /** Encode every frame instead of holding repeated ones (constant frame rate). Default false. */
   constantFrameRate?: boolean;
-  /** x264 threads per job. Default min(4, cores). */
+  /**
+   * H.264 encoder: "auto" (default) uses x264 when the engine was built with it and libx264 is
+   * installed, otherwise OpenH264 (BSD, always built in). Env OPTICAL_ENCODER overrides.
+   */
+  encoder?: "auto" | "x264" | "openh264";
+  /** Encoder threads per job. Default min(4, cores). */
   encoderThreads?: number;
   /**
    * x264 B-frames. Default: 3 (as x264 veryfast) for constant-frame-rate output, 0 for variable
@@ -181,6 +188,7 @@ export class NativeBackend extends NodeBackend {
     for (const i of o.images) if (this.putImages.get(i.src) !== i.data) (this.engine.putImage(i.src, buf(i.data)), this.putImages.set(i.src, i.data));
     const vopts = {
       width: o.width, height: o.height, renderWidth: o.renderWidth, renderHeight: o.renderHeight, dpr: o.dpr, fps: o.fps, crf,
+      encoder: process.env.OPTICAL_ENCODER ?? this.n.encoder ?? "auto",
       preset: this.n.x264Preset, threads: this.n.encoderThreads, bframes: this.n.bframes ?? (cfr ? 3 : 0), css: o.css, inFlight: window,
       ...(o.base ? { baseArgs: baseDecodeArgs(o.base, o.width, o.height, o.fps, Math.round(o.duration * o.fps)), ffmpeg: this.ffmpeg } : {}),
     };

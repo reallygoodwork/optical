@@ -7,10 +7,12 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod composite;
 pub mod governor;
+pub mod h264;
 pub mod mp4;
 pub mod overlay;
 pub mod raster;
 pub mod video;
+#[cfg(feature = "x264")]
 pub mod x264;
 pub mod yuv;
 
@@ -65,6 +67,8 @@ pub struct VideoOptions {
   pub lookahead: Option<u32>,
   pub bframes: Option<u32>,
   pub keyint: Option<u32>,
+  /// "auto" (x264 when built in, else OpenH264), "x264" or "openh264".
+  pub encoder: Option<String>,
   /// Threaded lookahead (faster, holds a few more frames). Default true.
   pub sync_lookahead: Option<bool>,
   pub css: Option<Vec<String>>,
@@ -162,6 +166,12 @@ impl Engine {
   #[napi]
   pub fn set_memory_budget(&self, mb: f64) {
     governor::GOVERNOR.set_budget((mb * 1048576.0) as u64);
+  }
+
+  /// H.264 encoders in this build, best first ("x264" only when built with that feature).
+  #[napi]
+  pub fn encoders(&self) -> Vec<String> {
+    h264::available().into_iter().map(String::from).collect()
   }
 
   /// Reserve memory without blocking; null when the budget (or the job slots) are full.
@@ -264,8 +274,8 @@ fn cores() -> u32 {
   std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(2)
 }
 
-fn encoder_config(o: &VideoOptions) -> x264::EncoderConfig {
-  x264::EncoderConfig {
+fn encoder_config(o: &VideoOptions) -> h264::EncoderConfig {
+  h264::EncoderConfig {
     width: o.width,
     height: o.height,
     fps: o.fps,
@@ -276,6 +286,7 @@ fn encoder_config(o: &VideoOptions) -> x264::EncoderConfig {
     bframes: o.bframes.unwrap_or(3),
     keyint: o.keyint.unwrap_or(250),
     sync_lookahead: o.sync_lookahead.unwrap_or(true),
+    encoder: o.encoder.clone().unwrap_or_else(|| "auto".into()),
   }
 }
 

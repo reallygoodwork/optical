@@ -1,6 +1,7 @@
 //! Thin safe wrapper over libx264 (dynamically linked from the system).
 #![allow(non_upper_case_globals, non_camel_case_types, non_snake_case, dead_code, clippy::all)]
 
+#[allow(unsafe_op_in_unsafe_fn, clippy::missing_safety_doc)]
 mod sys {
   include!(concat!(env!("OUT_DIR"), "/x264.rs"));
 }
@@ -8,31 +9,33 @@ mod sys {
 use crate::yuv::I420;
 use std::ffi::CString;
 
-/// One encoded access unit: AVCC (4-byte length prefixed) NAL units for one picture.
-pub struct Sample {
-  pub data: Vec<u8>,
-  pub pts: i64,
-  pub dts: i64,
-  pub key: bool,
+use crate::h264::{EncoderConfig, Sample};
+use std::sync::OnceLock;
+
+/// libx264, opened at runtime. Only the exact ABI build these bindings were generated from is
+/// accepted (`libx264.so.<X264_BUILD>`): `x264_param_t`'s layout changes between builds.
+fn lib() -> Option<&'static sys::X264Lib> {
+  static LIB: OnceLock<Option<sys::X264Lib>> = OnceLock::new();
+  LIB.get_or_init(|| {
+    // OPTICAL_DISABLE_X264=1 behaves as if libx264 weren't installed (tests the OpenH264 fallback)
+    if std::env::var_os("OPTICAL_DISABLE_X264").is_some_and(|v| v != "0") {
+      return None;
+    }
+    let build = sys::X264_BUILD;
+    let mut names = Vec::new();
+    if let Ok(p) = std::env::var("OPTICAL_X264_LIB") { names.push(p); }
+    names.extend([format!("libx264.so.{build}"), format!("libx264.{build}.dylib"), format!("libx264-{build}.dll")]);
+    names.iter().find_map(|n| unsafe { sys::X264Lib::new(n) }.ok())
+  })
+  .as_ref()
 }
 
-#[derive(Clone, Debug)]
-pub struct EncoderConfig {
-  pub width: u32,
-  pub height: u32,
-  pub fps: u32,
-  pub crf: f32,
-  pub preset: String,
-  /// x264 worker threads for this job. Small by default: parallelism comes from running jobs side by side.
-  pub threads: u32,
-  /// Rate-control lookahead in frames. Each frame of lookahead holds ~1.5 B/px of YUV.
-  pub lookahead: u32,
-  pub bframes: u32,
-  pub keyint: u32,
-  pub sync_lookahead: bool,
+/// Whether libx264 (the right build) is present on this machine.
+pub fn available() -> bool {
+  lib().is_some()
 }
 
-pub struct Encoder {
+pub struct X264 {
   h: *mut sys::x264_t,
   pic: sys::x264_picture_t,
   pub sps: Vec<u8>,
@@ -40,14 +43,15 @@ pub struct Encoder {
 }
 
 // The encoder is only ever driven from one thread at a time.
-unsafe impl Send for Encoder {}
+unsafe impl Send for X264 {}
 
-impl Encoder {
+impl X264 {
   pub fn new(c: &EncoderConfig) -> Result<Self, String> {
+    let lib = lib().ok_or_else(|| format!("libx264.so.{} not found", sys::X264_BUILD))?;
     unsafe {
       let mut p: sys::x264_param_t = std::mem::zeroed();
       let preset = CString::new(c.preset.as_str()).map_err(|e| e.to_string())?;
-      if sys::x264_param_default_preset(&mut p, preset.as_ptr(), std::ptr::null()) < 0 {
+      if lib.x264_param_default_preset(&mut p, preset.as_ptr(), std::ptr::null()) < 0 {
         return Err(format!("unknown x264 preset {}", c.preset));
       }
       p.i_log_level = sys::X264_LOG_ERROR as i32;
@@ -78,16 +82,16 @@ impl Encoder {
       p.vui.i_transfer = 1;
       p.vui.i_colmatrix = 1;
       let high = CString::new("high").unwrap();
-      sys::x264_param_apply_profile(&mut p, high.as_ptr());
+      lib.x264_param_apply_profile(&mut p, high.as_ptr());
 
-      let h = sys::x264_encoder_open_164(&mut p);
+      let h = lib.x264_encoder_open_164(&mut p);
       if h.is_null() {
         return Err("x264_encoder_open failed".into());
       }
       let mut nals: *mut sys::x264_nal_t = std::ptr::null_mut();
       let mut n = 0i32;
-      if sys::x264_encoder_headers(h, &mut nals, &mut n) < 0 {
-        sys::x264_encoder_close(h);
+      if lib.x264_encoder_headers(h, &mut nals, &mut n) < 0 {
+        lib.x264_encoder_close(h);
         return Err("x264_encoder_headers failed".into());
       }
       let (mut sps, mut pps) = (Vec::new(), Vec::new());
@@ -101,7 +105,7 @@ impl Encoder {
         }
       }
       let mut pic: sys::x264_picture_t = std::mem::zeroed();
-      sys::x264_picture_init(&mut pic);
+      lib.x264_picture_init(&mut pic);
       pic.img.i_csp = sys::X264_CSP_I420 as i32;
       pic.img.i_plane = 3;
       Ok(Self { h, pic, sps, pps })
@@ -125,7 +129,8 @@ impl Encoder {
   }
 
   pub fn delayed(&self) -> i32 {
-    unsafe { sys::x264_encoder_delayed_frames(self.h) }
+    let lib = lib().expect("x264 loaded");
+    unsafe { lib.x264_encoder_delayed_frames(self.h) }
   }
 
   /// Drain one delayed frame.
@@ -134,11 +139,12 @@ impl Encoder {
   }
 
   unsafe fn call(&mut self, pic: *mut sys::x264_picture_t) -> Result<Option<Sample>, String> {
+    let lib = lib().expect("x264 loaded");
     unsafe {
       let mut nals: *mut sys::x264_nal_t = std::ptr::null_mut();
       let mut n = 0i32;
       let mut out: sys::x264_picture_t = std::mem::zeroed();
-      let size = sys::x264_encoder_encode(self.h, &mut nals, &mut n, pic, &mut out);
+      let size = lib.x264_encoder_encode(self.h, &mut nals, &mut n, pic, &mut out);
       if size < 0 {
         return Err("x264_encoder_encode failed".into());
       }
@@ -152,8 +158,10 @@ impl Encoder {
   }
 }
 
-impl Drop for Encoder {
+impl Drop for X264 {
   fn drop(&mut self) {
-    unsafe { sys::x264_encoder_close(self.h) }
+    if let Some(lib) = lib() {
+      unsafe { lib.x264_encoder_close(self.h) }
+    }
   }
 }
