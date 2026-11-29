@@ -224,7 +224,7 @@ The same studio API, but rendering and H.264 encoding happen in-process in Rust:
 - Background video is composited in YUV.
 - Every job reserves memory and an encoder slot before it starts, so a burst of requests queues instead of exhausting RAM.
 
-Text-motion MP4s render about 3× faster. Under a 16-request burst it delivers 3.4× the throughput in about 1/14 of the peak memory. Stills are byte-identical to the Node backend.
+Text-motion MP4s render 3.5–3.8× faster, and continuously animated reels about 1.5× faster (with a layer compositor). Under a 16-request burst it delivers 4.4× the throughput in 1/11 of the peak memory. Stills are byte-identical to the Node backend.
 
 ```ts
 import { createNativeStudio, loadBrand } from "@reallygoodwork/optical/native";

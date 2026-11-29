@@ -87,7 +87,36 @@ The corpus is in [`bench/cases.ts`](../bench/cases.ts): stills, PDF, GIF, text m
 
 ### Results
 
-BENCH_RESULTS
+Measured on a 4-vCPU Xeon @ 2.1 GHz (16 GB) with Node 22, median of 3 cold runs. Raw numbers are in [`bench/results/full-run.json`](../bench/results/full-run.json).
+
+| Case | Legacy wall | Native wall | Speed-up | Legacy CPU | Native CPU | CPU saved | Legacy size | Native size | Legacy peak RSS | Native peak RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| OG card PNG 1200×630 | 17 ms | 22 ms | **0.8×** | 20 ms | 20 ms | 1.0× | 10 KB | 10 KB | 91 MB | 127 MB |
+| Quote JPEG 1080² | 46 ms | 41 ms | **1.1×** | 40 ms | 40 ms | 1.0× | 39 KB | 39 KB | 100 MB | 121 MB |
+| Three sizes, PNG | 31 ms | 26 ms | **1.2×** | 50 ms | 50 ms | 1.0× | 18 KB | 18 KB | 104 MB | 147 MB |
+| PDF page | 127 ms | 129 ms | **1.0×** | 160 ms | 160 ms | 1.0× | 5 KB | 5 KB | 109 MB | 121 MB |
+| Stat GIF 2 s → 720² | 132 ms | 145 ms | **0.9×** | 350 ms | 390 ms | 0.9× | 96 KB | 96 KB | 111 MB | 124 MB |
+| Quote MP4 5 s 1080² | 841 ms | 241 ms | **3.5×** | 2.16 s | 570 ms | 3.8× | 28 KB | 28 KB | 458 MB | 303 MB |
+| Story MP4 6 s 1080×1920, text motion | 1.41 s | 371 ms | **3.8×** | 3.93 s | 910 ms | 4.3× | 58 KB | 54 KB | 636 MB | 416 MB |
+| Story MP4 6 s + music track | 1.65 s | 634 ms | **2.6×** | 4.51 s | 1.17 s | 3.9× | 201 KB | 194 KB | 696 MB | 410 MB |
+| Story MP4 6 s 1080×1920, video background | 4.28 s | 2.27 s | **1.9×** | 11.36 s | 6.93 s | 1.6× | 1020 KB | 1.05 MB | 723 MB | 593 MB |
+| Same, half-res draft (scale 0.5) | 1.69 s | 1.00 s | **1.7×** | 3.72 s | 2.53 s | 1.5× | 410 KB | 432 KB | 351 MB | 332 MB |
+| HTML/CSS layer MP4 3 s, @keyframes | 470 ms | 333 ms | **1.4×** | 1.20 s | 880 ms | 1.4× | 39 KB | 43 KB | 381 MB | 332 MB |
+| Contact sheet of a video scene | 402 ms | 369 ms | **1.1×** | 750 ms | 700 ms | 1.1× | 353 KB | 353 KB | 177 MB | 193 MB |
+| Demons Keeper 10 s 1080², HTML conveyor | 8.43 s | 5.60 s | **1.5×** | 28.38 s | 16.48 s | 1.7× | 1.42 MB | 1.56 MB | 554 MB | 559 MB |
+| Demons Summon 12 s 1080×1920, 49 layers | 7.95 s | 5.30 s | **1.5×** | 26.45 s | 14.13 s | 1.9× | 1.74 MB | 2.05 MB | 860 MB | 603 MB |
+
+**Load: 16 × `story-mp4` submitted at once to one process**
+
+| Engine | Batch wall | Throughput | CPU | Peak RSS (process tree) | Failures |
+|---|---:|---:|---:|---:|---:|
+| legacy | 18.45 s | 52 / min | 68.63 s | 7048 MB | 0 |
+| native | 4.17 s | 230 / min | 13.78 s | 610 MB | 0 |
+
+How to read it:
+- **Stills, PDF, GIF and contact sheets are unchanged.** Both engines use Takumi 2.22.1, and the output is byte-identical.
+- **Native peak RSS for a single still is ~20–40 MB higher.** It loads both the JS Takumi binding (used for text measurement) and the engine.
+- **VFR output is slightly larger for some clips.** It is coded without B-frames, so that ffmpeg-based re-encoders keep the timing. Pass `constantFrameRate: true` for B-frames.
 
 ### What the tests check
 
