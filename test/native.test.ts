@@ -7,7 +7,7 @@
 import { test, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNodeStudio, loadBrand, type NodeStudio } from "../src/node/index.js";
@@ -137,6 +137,39 @@ describe("native engine", { skip: !nativeAvailable() && "native engine not built
     assert.equal(cfrFrames(a.data, 30), 60);
     const s = ssim(a.data, b.data, 30);
     assert.ok(s >= 0.99, `SSIM ${s}`);
+  });
+
+  test("compositor: rotating, scaling and popping layers match legacy (SSIM ≥ 0.99) at full and half scale", async () => {
+    const scene = { size: "square" as const, duration: 2, layers: [
+      { type: "shape" as const, fill: "#123" },
+      { type: "text" as const, text: "Spin!", size: 120, color: "#fff", background: "#e44", padding: [20, 40] as [number, number], radius: 24, x: 600, y: 200, keyframes: [{ at: 0, rotate: -30, scale: 0.6 }, { at: 2, rotate: 30, scale: 1.3 }] },
+      { type: "text" as const, text: "Pop", size: 90, position: "bottom-left" as const, enter: "pop" as const },
+      { type: "text" as const, text: "Rise and fade", size: 60, position: "top-left" as const, enter: "rise" as const, exit: "fade" as const },
+    ] };
+    for (const scale of [1, 0.5]) {
+      const [a, b] = await Promise.all([native.render(scene, { format: "mp4", scale }), legacy.render(scene, { format: "mp4", scale })]);
+      const s = ssim(a.data, b.data, 30);
+      assert.ok(s >= 0.99, `scale ${scale}: SSIM ${s}`);
+    }
+  });
+
+  test("compositor on vs off: same picture", async () => {
+    const brand = await loadBrand("examples/brand/brand.json");
+    const off = createNativeStudio({ brand, memoryCacheMB: 0, backend: { compositor: false } });
+    const [a, b] = await Promise.all([native.render(story, { format: "mp4" }), off.render(story, { format: "mp4" })]);
+    const s = ssim(a.data, b.data, 30);
+    assert.ok(s >= 0.995, `SSIM ${s}`);
+  });
+
+  test("Demons reels (HTML @keyframes, patterns, wipes, 49 layers) match legacy", { timeout: 240_000 }, async () => {
+    const brand = await loadBrand("examples/demons/brand.json");
+    const [n, l] = [createNativeStudio({ brand, memoryCacheMB: 0 }), createNodeStudio({ brand, memoryCacheMB: 0 })];
+    for (const name of ["demons-keeper-square", "demons-summon-reel"]) {
+      const scene = JSON.parse(readFileSync(`examples/demons/scenes/${name}.json`, "utf8"));
+      const [a, b] = await Promise.all([n.render(scene, { format: "mp4", frames: [0, 150] }), l.render(scene, { format: "mp4", frames: [0, 150] })]);
+      const s = ssim(a.data, b.data, 30);
+      assert.ok(s >= 0.98, `${name}: SSIM ${s}`);
+    }
   });
 
   test("audio is mixed under the video", async () => {

@@ -918,6 +918,7 @@ dependencies = [
  "napi-derive",
  "parking_lot",
  "rayon",
+ "serde",
  "serde_json",
  "takumi",
  "takumi-core",

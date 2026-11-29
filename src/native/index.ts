@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import type { ImageBytes, NodeVideoEncodeOptions, NodeVideoSink, RenderFrameOptions } from "../core/backend.js";
+import type { ImageBytes, LayerFrame, NodeVideoEncodeOptions, NodeVideoSink, RenderFrameOptions } from "../core/backend.js";
 import type { TNode } from "../core/compile.js";
 import type { StudioOptions } from "../core/studio.js";
 import { NodeBackend, NodeStudio, baseDecodeArgs, type NodeBackendOptions } from "../node/index.js";
@@ -15,6 +15,8 @@ import { NodeBackend, NodeStudio, baseDecodeArgs, type NodeBackendOptions } from
 interface FrameIn { key: string; width: number; height: number; data: Buffer }
 interface NativeVideoJob {
   addFrame(seq: number, pts: number, nodeJson: string | null, timeMs?: number, frames?: FrameIn[]): Promise<void>;
+  addLayers(seq: number, pts: number, payload: string, timeMs?: number, frames?: FrameIn[]): Promise<void>;
+  layerStats(): number[];
   finish(endFrame: number): Promise<Buffer>;
   abort(): void;
 }
@@ -34,12 +36,14 @@ export interface NativeEngine {
 }
 
 let cached: NativeEngine | null | undefined;
+let mod: any;
+const loadEngineModule = () => mod;
 /** Load the compiled engine (`npm run build:engine`), or null when it isn't built for this platform. */
 export function loadEngine(): NativeEngine | null {
   if (cached !== undefined) return cached;
   const path = process.env.OPTICAL_ENGINE_PATH ?? fileURLToPath(new URL("../../engine/optical-engine.node", import.meta.url));
   try {
-    const mod = createRequire(import.meta.url)(path);
+    mod = createRequire(import.meta.url)(path);
     cached = new mod.Engine() as NativeEngine;
   } catch {
     cached = null;
@@ -79,6 +83,11 @@ export interface NativeBackendOptions extends NodeBackendOptions {
    * pipelines) mistime the clip's end.
    */
   bframes?: number;
+  /**
+   * Composite cached layer rasters with per-frame transforms instead of rasterising every frame
+   * whole (default true; env OPTICAL_COMPOSITOR=0 turns it off).
+   */
+  compositor?: boolean;
   /** Process-wide memory budget for native jobs in MB (default: half of RAM / cgroup limit; env OPTICAL_MEMORY_MB). */
   memoryBudgetMB?: number;
   /** Video encoders running at once, process-wide (default: cores / 2; env OPTICAL_MAX_JOBS). Others queue. */
@@ -191,9 +200,16 @@ export class NativeBackend extends NodeBackend {
         const { json, frames } = this.serialize(node);
         return job.addFrame(seq++, pts, json, timeMs, frames);
       },
+      ...(this.n.compositor === false || process.env.OPTICAL_COMPOSITOR === "0" ? {} : {
+        layers: (frame: LayerFrame, pts: number, timeMs: number) => {
+          const { json, frames } = this.serialize(frame as unknown as TNode);
+          return job.addLayers(seq++, pts, json, timeMs, frames);
+        },
+      }),
       hold: (pts, code) => (cfr || code ? job.addFrame(seq++, pts, null) : Promise.resolve()),
       finish: async (frames) => {
         const mp4 = await job.finish(frames).finally(wake);
+        if (process.env.OPTICAL_PROFILE) console.error("layers rasterised/composited:", job.layerStats(), "frames", frames, "ms raster/composite/convert/encode:", (loadEngineModule() as any)?.profileMs?.().map(Math.round));
         const video = new Uint8Array(mp4.buffer, mp4.byteOffset, mp4.byteLength);
         return o.audio.length ? this.muxAudio(video, { format: "mp4", duration: o.duration, audio: o.audio }) : video;
       },

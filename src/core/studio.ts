@@ -1,5 +1,5 @@
-import type { Backend, BaseVideo, ImageBytes, NodeVideoSink, VideoReader } from "./backend.js";
-import { compileFrame, measureNode, type RgbaImage, type TNode } from "./compile.js";
+import type { Backend, BaseVideo, ImageBytes, LayerFrame, NodeVideoSink, VideoReader } from "./backend.js";
+import { canCompositeLayers, compileFrame, compileLayers, measureNode, type RgbaImage, type TNode } from "./compile.js";
 import { hashValue } from "./hash.js";
 import { settleTime } from "./motion.js";
 import { allLayers, parseBrand, prepare, type PreparedLayer, type PreparedScene } from "./prepare.js";
@@ -95,6 +95,8 @@ export class Studio {
   lastStats: { frames: number; rendered: number } = { frames: 0, rendered: 0 };
   /** Use encoder-side compositing for full-frame background videos when the scene allows it. */
   fastPaths = true;
+  /** Let backends that can composite cached layers (native) do so instead of rasterising whole frames. */
+  compositor = true;
   private fontsReady: Promise<void> | null = null;
   private images = new Map<string, Promise<Uint8Array>>();
   private mem = new Map<string, { data: Uint8Array; meta: any }>();
@@ -509,15 +511,23 @@ export class Studio {
     const inflight: Promise<void>[] = [];
     let prevSig: string | null = null;
     let rendered = 0, lastCoded = from;
+    const composite = !!sink.layers && this.compositor && canCompositeLayers(ps);
     try {
       for (let f = from; f < to; f++) {
         o.signal?.throwIfAborted();
         const vf = new Map<string, RgbaImage | null>();
         for (const pl of ps.videos) vf.set(pl.id, await readers.fetch(pl.id, f));
         const sf = ps.sources.length ? await this.sourceFrames(ps, f / ps.fps, f, scale) : null;
-        const node = compileFrame(ps, f / ps.fps, { video: (id) => vf.get(id), source: (id) => sf?.get(id) });
+        const media = { video: (id: string) => vf.get(id), source: (id: string) => sf?.get(id) };
         const timeMs = Math.round((f / ps.fps) * 1000);
-        const sig = frameSignature(node, timeCss ? timeMs : 0);
+        let node: TNode | null = null, lf: LayerFrame | null = null, sig: string;
+        if (composite) {
+          lf = layerFrame(ps, f / ps.fps, media, timeCss ? timeMs : 0);
+          sig = lf.baseKey + "|" + lf.layers.map((l) => `${l.key}@${l.x},${l.y},${l.scale},${l.rotate},${l.opacity}`).join("|");
+        } else {
+          node = compileFrame(ps, f / ps.fps, media);
+          sig = frameSignature(node, timeCss ? timeMs : 0);
+        }
         let p: Promise<void>;
         if (sig === prevSig) {
           // Held frames cost nothing, but code one per second and the last two: tools that
@@ -530,7 +540,7 @@ export class Studio {
           rendered++;
           prevSig = sig;
           lastCoded = f;
-          p = sink.frame(node, f - from, timeMs);
+          p = lf ? sink.layers!(lf, f - from, timeMs) : sink.frame(node!, f - from, timeMs);
         }
         p.catch(() => {});
         inflight.push(p);
@@ -687,6 +697,37 @@ function frameSignature(node: TNode, timeMs: number): string {
     return v;
   });
   return timeMs ? `${timeMs}|${json}` : json;
+}
+
+/** 53-bit string hash (cyrb53): content keys for layer rasters. */
+function hash53(str: string): string {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36) + ":" + str.length.toString(36);
+}
+
+/** A frame as cached layers + poses. HTML layers are keyed by time when scene CSS animates. */
+function layerFrame(ps: PreparedScene, t: number, media: Parameters<typeof compileFrame>[2], timeMs: number): LayerFrame {
+  const { base, layers } = compileLayers(ps, t, media);
+  const byId = new Map(ps.layers.map((pl) => [pl.id, pl]));
+  return {
+    baseKey: hash53(frameSignature(base, 0)),
+    base,
+    layers: layers.map((l) => {
+      const timed = timeMs && hasHtml(byId.get(l.id)!.layer);
+      return { key: hash53(frameSignature(l.node, timed ? timeMs : 0)), node: l.node, path: l.path, ...l.pose };
+    }),
+  };
+}
+
+function hasHtml(l: Scene["layers"][number]): boolean {
+  return l.type === "node" || (l.type === "group" && l.children.some(hasHtml));
 }
 
 /**

@@ -26,6 +26,8 @@ const UR: i32 = -6596; const UG: i32 = -22189; const UB: i32 = 28785;
 const VR: i32 = 28785; const VG: i32 = -26145; const VB: i32 = -2640;
 
 /// Convert straight-alpha RGBA (`src_w` wide) into `dst`, which may be smaller (cropped to even size).
+/// Alpha is ignored (as ffmpeg's rgba → yuv420p does). Written as straight-line loops over row
+/// pairs so the compiler vectorises them.
 pub fn rgba_to_i420(src: &[u8], src_w: u32, dst: &mut I420) {
   let (w, h) = (dst.width as usize, dst.height as usize);
   let sw = src_w as usize;
@@ -37,28 +39,31 @@ pub fn rgba_to_i420(src: &[u8], src_w: u32, dst: &mut I420) {
     .enumerate()
     .for_each(|(cy, ((yrows, urow), vrow))| {
       let r0 = cy * 2;
+      let r1 = (r0 + 1).min(h - 1);
+      let s0 = &src[r0 * sw * 4..r0 * sw * 4 + w * 4];
+      let s1 = &src[r1 * sw * 4..r1 * sw * 4 + w * 4];
       let rows = if r0 + 1 < h { 2 } else { 1 };
-      for dy in 0..rows {
-        let s = &src[(r0 + dy) * sw * 4..(r0 + dy) * sw * 4 + w * 4];
-        let yr = &mut yrows[dy * w..dy * w + w];
-        for (px, out) in s.chunks_exact(4).zip(yr.iter_mut()) {
-          let (r, g, b) = (px[0] as i32, px[1] as i32, px[2] as i32);
-          *out = (((YR * r + YG * g + YB * b + 32768) >> 16) + 16) as u8;
+      let luma = |s: &[u8], out: &mut [u8]| {
+        for (px, o) in s.chunks_exact(4).zip(out.iter_mut()) {
+          *o = (((YR * px[0] as i32 + YG * px[1] as i32 + YB * px[2] as i32 + 32768) >> 16) + 16) as u8;
         }
-      }
-      for cx in 0..cw {
-        let x0 = cx * 2;
-        let cols = if x0 + 1 < w { 2 } else { 1 };
-        let (mut r, mut g, mut b, mut n) = (0i32, 0i32, 0i32, 0i32);
-        for dy in 0..rows {
-          for dx in 0..cols {
-            let i = ((r0 + dy) * sw + x0 + dx) * 4;
-            r += src[i] as i32; g += src[i + 1] as i32; b += src[i + 2] as i32; n += 1;
-          }
-        }
-        let (r, g, b) = (r / n, g / n, b / n);
+      };
+      luma(s0, &mut yrows[..w]);
+      if rows == 2 { luma(s1, &mut yrows[w..2 * w]); }
+      let pairs = w / 2;
+      for cx in 0..pairs {
+        let i = cx * 8;
+        let r = (s0[i] as i32 + s0[i + 4] as i32 + s1[i] as i32 + s1[i + 4] as i32 + 2) >> 2;
+        let g = (s0[i + 1] as i32 + s0[i + 5] as i32 + s1[i + 1] as i32 + s1[i + 5] as i32 + 2) >> 2;
+        let b = (s0[i + 2] as i32 + s0[i + 6] as i32 + s1[i + 2] as i32 + s1[i + 6] as i32 + 2) >> 2;
         urow[cx] = (((UR * r + UG * g + UB * b + 32768) >> 16) + 128).clamp(0, 255) as u8;
         vrow[cx] = (((VR * r + VG * g + VB * b + 32768) >> 16) + 128).clamp(0, 255) as u8;
+      }
+      if cw > pairs {
+        let i = pairs * 8;
+        let (r, g, b) = ((s0[i] as i32 + s1[i] as i32 + 1) >> 1, (s0[i + 1] as i32 + s1[i + 1] as i32 + 1) >> 1, (s0[i + 2] as i32 + s1[i + 2] as i32 + 1) >> 1);
+        urow[pairs] = (((UR * r + UG * g + UB * b + 32768) >> 16) + 128).clamp(0, 255) as u8;
+        vrow[pairs] = (((VR * r + VG * g + VB * b + 32768) >> 16) + 128).clamp(0, 255) as u8;
       }
     });
 }

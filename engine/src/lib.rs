@@ -5,6 +5,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+pub mod composite;
 pub mod governor;
 pub mod mp4;
 pub mod overlay;
@@ -289,7 +290,7 @@ impl Task for OpenVideoTask {
     let video = video::Video::open(cfg, o.in_flight.unwrap_or_else(cores), base, self.permit.take()).map_err(err)?;
     let has_base = base.is_some();
     Ok(VideoJob {
-      inner: Arc::new(JobInner { raster: self.raster.clone(), video, css: o.css.unwrap_or_default(), render_w: o.render_width, render_h: o.render_height, dpr: o.dpr.unwrap_or(1.0) as f32, has_base }),
+      inner: Arc::new(JobInner { layers: Default::default(), raster: self.raster.clone(), video, css: o.css.unwrap_or_default(), render_w: o.render_width, render_h: o.render_height, dpr: o.dpr.unwrap_or(1.0) as f32, has_base }),
     })
   }
   fn resolve(&mut self, _env: Env, out: VideoJob) -> Result<VideoJob> {
@@ -298,6 +299,7 @@ impl Task for OpenVideoTask {
 }
 
 struct JobInner {
+  layers: parking_lot::Mutex<LayerCache>,
   raster: Arc<Raster>,
   video: video::Video,
   css: Vec<String>,
@@ -319,6 +321,20 @@ impl VideoJob {
   #[napi]
   pub fn add_frame(&self, seq: u32, pts: i64, node_json: Option<String>, time_ms: Option<f64>, frames: Option<Vec<FrameIn>>) -> AsyncTask<FrameTask> {
     AsyncTask::new(FrameTask { job: self.inner.clone(), seq, pts, node_json, time_ms: time_ms.unwrap_or(0.0) as u64, frames: frames_in(frames) })
+  }
+
+  /// Composite picture `seq` from layers (see `compileLayers`): cached layer rasters with
+  /// per-frame transforms. Only layers whose content key is new are rasterised.
+  #[napi]
+  pub fn add_layers(&self, seq: u32, pts: i64, payload: String, time_ms: Option<f64>, frames: Option<Vec<FrameIn>>) -> AsyncTask<LayersTask> {
+    AsyncTask::new(LayersTask { job: self.inner.clone(), seq, pts, payload, time_ms: time_ms.unwrap_or(0.0) as u64, frames: frames_in(frames) })
+  }
+
+  /// (layer rasters drawn, layer composites) so far.
+  #[napi]
+  pub fn layer_stats(&self) -> Vec<u32> {
+    let c = self.inner.layers.lock();
+    vec![c.rasterised, c.composited]
   }
 
   /// Add raw RGBA pixels (render_width × render_height) as picture `seq`.
@@ -418,4 +434,179 @@ impl Task for FinishTask {
   fn resolve(&mut self, _env: Env, out: Vec<u8>) -> Result<Buffer> {
     Ok(out.into())
   }
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Layer compositing
+ * ----------------------------------------------------------------------------------------*/
+
+type Cell = Arc<std::sync::OnceLock<std::result::Result<Arc<composite::LayerRaster>, String>>>;
+
+#[derive(Default)]
+struct LayerCache {
+  map: std::collections::HashMap<String, (Cell, u32)>,
+  rasterised: u32,
+  composited: u32,
+}
+
+const LAYER_CACHE_BYTES: usize = 192 << 20;
+
+impl LayerCache {
+  fn cell(&mut self, key: &str, seq: u32) -> Cell {
+    let e = self.map.entry(key.to_string()).or_insert_with(|| (Arc::new(std::sync::OnceLock::new()), seq));
+    e.1 = e.1.max(seq);
+    e.0.clone()
+  }
+  /// Drop rasters not used by recent frames once the cache is large.
+  fn evict(&mut self, seq: u32) {
+    let bytes: usize = self.map.values().filter_map(|(c, _)| c.get().and_then(|r| r.as_ref().ok()).map(|r| r.bytes())).sum();
+    if bytes <= LAYER_CACHE_BYTES && self.map.len() <= 256 {
+      return;
+    }
+    self.map.retain(|_, (_, last)| *last + 8 >= seq);
+  }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LayerIn<'a> {
+  key: String,
+  #[serde(borrow)]
+  node: &'a serde_json::value::RawValue,
+  path: Vec<usize>,
+  x: f32,
+  y: f32,
+  scale: f32,
+  rotate: f32,
+  opacity: f32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FramePayload<'a> {
+  base_key: String,
+  #[serde(borrow)]
+  base: &'a serde_json::value::RawValue,
+  #[serde(borrow)]
+  layers: Vec<LayerIn<'a>>,
+}
+
+/// Centre of the box at `path` in the laid-out tree.
+fn box_centre(m: &takumi::prelude::MeasuredNode, path: &[usize]) -> Option<(f32, f32)> {
+  let mut n = m;
+  for &i in path {
+    n = n.children.get(i)?;
+  }
+  let [a, b, c, d, e, f] = n.transform;
+  let (x, y) = (n.width / 2.0, n.height / 2.0);
+  Some((a * x + c * y + e, b * x + d * y + f))
+}
+
+/// Nanoseconds spent per stage across all jobs (OPTICAL_PROFILE): raster, composite, convert, encode-submit.
+pub static PROFILE: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+fn prof(i: usize, t: std::time::Instant) {
+  PROFILE[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub struct LayersTask {
+  job: Arc<JobInner>,
+  seq: u32,
+  pts: i64,
+  payload: String,
+  time_ms: u64,
+  frames: Vec<FrameImage>,
+}
+
+impl Task for LayersTask {
+  type Output = ();
+  type JsValue = ();
+  fn compute(&mut self) -> Result<()> {
+    let j = self.job.clone();
+    let p: FramePayload = serde_json::from_str(&self.payload).map_err(err)?;
+    let extra = Raster::frame_images(std::mem::take(&mut self.frames)).map_err(err)?;
+    let (fw, fh) = (j.render_w as usize, j.render_h as usize);
+    let raster = |key: &str, node: &str, full: bool| -> Result<Arc<composite::LayerRaster>> {
+      let cell = j.layers.lock().cell(key, self.seq);
+      let r = cell.get_or_init(|| {
+        let t = std::time::Instant::now();
+        let _g = scopeguard(move || prof(0, t));
+        let (bmp, _) = j.raster.render_with(node, j.render_w, j.render_h, j.dpr, &j.css, self.time_ms, &extra, false)?;
+        j.layers.lock().rasterised += 1;
+        Ok(Arc::new(composite::LayerRaster::from_straight(bmp.as_raw(), fw, fh, fw as f32 / 2.0, fh as f32 / 2.0, full)))
+      });
+      r.clone().map_err(err)
+    };
+    let base = raster(&p.base_key, p.base.get(), true)?;
+    let tc = std::time::Instant::now();
+    let mut raster_ns = 0u128;
+    // Rasters first (cached ones are free), so occlusion is known before compositing.
+    let mut rs = Vec::with_capacity(p.layers.len());
+    for l in &p.layers {
+      let tr = std::time::Instant::now();
+      rs.push(raster(&l.key, l.node.get(), false)?);
+      raster_ns += tr.elapsed().as_nanos();
+    }
+    // Occlusion: start from the topmost opaque full-frame layer at rest pose; nothing beneath shows.
+    let rest = |l: &LayerIn| l.x == 0.0 && l.y == 0.0 && l.scale == 1.0 && l.rotate == 0.0 && l.opacity >= 1.0;
+    let first = (0..p.layers.len()).rev().find(|&i| rs[i].opaque_full && rest(&p.layers[i]));
+    let mut canvas = match first { Some(i) => rs[i].data.clone(), None => base.data.clone() };
+    if canvas.len() != fw * fh * 4 {
+      canvas = vec![0; fw * fh * 4];
+    }
+    let skip = first.map_or(0, |i| i + 1);
+    let mut jobs = Vec::with_capacity(p.layers.len());
+    for (l, r) in p.layers.iter().zip(&rs).skip(skip) {
+      let pose = composite::Pose { tx: l.x * j.dpr, ty: l.y * j.dpr, scale: l.scale, rotate_deg: l.rotate, opacity: l.opacity };
+      // transform origin: the layer box's centre, from one layout pass the first time it's needed
+      let origin = if composite::LayerRaster::needs_origin(&pose) {
+        *r.origin.get_or_init(|| {
+          let o = || -> Option<(f32, f32)> {
+            let m = j.raster.layout(l.node.get(), j.render_w, j.render_h, j.dpr, &j.css, self.time_ms, &extra).ok()?;
+            box_centre(&m, &l.path)
+          };
+          o().unwrap_or((r.cx, r.cy)) // layout is in device pixels already
+        })
+      } else {
+        (r.cx, r.cy)
+      };
+      jobs.push((&**r, pose, origin));
+    }
+    composite::composite(&mut canvas, fw, fh, &jobs);
+    PROFILE[1].fetch_add((tc.elapsed().as_nanos() - raster_ns) as u64, std::sync::atomic::Ordering::Relaxed);
+    let tv = std::time::Instant::now();
+    {
+      let mut c = j.layers.lock();
+      c.composited += p.layers.len() as u32;
+      c.evict(self.seq);
+    }
+    let item = if j.has_base {
+      composite::demultiply(&mut canvas);
+      video::Item::Overlay(overlay::Overlay::from_rgba(&canvas, fw, j.video.cfg.width as usize, j.video.cfg.height as usize))
+    } else {
+      video::Item::Image(to_i420(&j, &canvas))
+    };
+    prof(2, tv);
+    let ts = std::time::Instant::now();
+    let r = j.video.submit(self.seq, item, self.pts).map_err(err);
+    prof(3, ts);
+    r
+  }
+  fn resolve(&mut self, _env: Env, _out: ()) -> Result<()> {
+    Ok(())
+  }
+}
+
+struct Guard<F: FnMut()>(F);
+impl<F: FnMut()> Drop for Guard<F> {
+  fn drop(&mut self) {
+    (self.0)()
+  }
+}
+fn scopeguard<F: FnMut()>(f: F) -> Guard<F> {
+  Guard(f)
+}
+
+#[napi]
+pub fn profile_ms() -> Vec<f64> {
+  PROFILE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6).collect()
 }
