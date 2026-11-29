@@ -334,7 +334,9 @@ impl VideoJob {
   #[napi]
   pub fn layer_stats(&self) -> Vec<u32> {
     let c = self.inner.layers.lock();
-    vec![c.rasterised, c.composited]
+    let bytes: usize = c.map.values().filter_map(|(c, _)| c.get().and_then(|r| r.as_ref().ok()).map(|r| r.bytes())).sum();
+    let full = c.map.values().filter(|(c, _)| c.get().and_then(|r| r.as_ref().ok()).is_some_and(|r| r.w * r.h * 4 == (self.inner.render_w * self.inner.render_h * 4) as usize)).count();
+    vec![c.rasterised, c.composited, c.map.len() as u32, (bytes >> 20) as u32, full as u32]
   }
 
   /// Add raw RGBA pixels (render_width × render_height) as picture `seq`.

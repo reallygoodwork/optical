@@ -511,7 +511,7 @@ export class Studio {
     const inflight: Promise<void>[] = [];
     let prevSig: string | null = null;
     let rendered = 0, lastCoded = from;
-    const composite = !!sink.layers && this.compositor && canCompositeLayers(ps);
+    const composite = !!sink.layers && this.compositor && canCompositeLayers(ps) && mostlyMoving(ps, from, to, timeCss);
     try {
       for (let f = from; f < to; f++) {
         o.signal?.throwIfAborted();
@@ -697,6 +697,26 @@ function frameSignature(node: TNode, timeMs: number): string {
     return v;
   });
   return timeMs ? `${timeMs}|${json}` : json;
+}
+
+/**
+ * Does most of the clip change frame to frame? Samples adjacent-frame pairs. The compositor pays
+ * off when nearly every frame is new (continuous motion: Ken Burns, CSS animation, bobbing
+ * characters); when motion settles quickly, held frames already cost nothing and whole-frame
+ * rendering uses less memory.
+ */
+function mostlyMoving(ps: PreparedScene, from: number, to: number, timeCss: boolean): boolean {
+  if (ps.videos.length || ps.sources.length) return false; // pixels come from outside; keep it simple
+  const n = Math.min(12, Math.max(1, to - from - 1));
+  const none = { video: () => null, source: () => null };
+  let moving = 0;
+  for (let i = 0; i < n; i++) {
+    const f = from + Math.floor(((i + 0.5) * (to - from - 1)) / n);
+    const a = frameSignature(compileFrame(ps, f / ps.fps, none), timeCss ? Math.round((f / ps.fps) * 1000) : 0);
+    const b = frameSignature(compileFrame(ps, (f + 1) / ps.fps, none), timeCss ? Math.round(((f + 1) / ps.fps) * 1000) : 0);
+    if (a !== b) moving++;
+  }
+  return moving / n > 0.6;
 }
 
 /** 53-bit string hash (cyrb53): content keys for layer rasters. */

@@ -156,7 +156,13 @@ describe("native engine", { skip: !nativeAvailable() && "native engine not built
   test("compositor on vs off: same picture", async () => {
     const brand = await loadBrand("examples/brand/brand.json");
     const off = createNativeStudio({ brand, memoryCacheMB: 0, backend: { compositor: false } });
-    const [a, b] = await Promise.all([native.render(story, { format: "mp4" }), off.render(story, { format: "mp4" })]);
+    // continuous motion, so the compositor engages (it skips clips whose motion settles)
+    const moving = { size: "reel" as const, duration: 2, layers: [
+      { type: "shape" as const, fill: "linear-gradient(160deg, #123, #456)" },
+      { type: "text" as const, text: "Drift", size: 140, color: "#fff", position: "center" as const, keyframes: [{ at: 0, x: -80, rotate: -4 }, { at: 2, x: 80, rotate: 4 }] },
+      { type: "text" as const, text: "Static caption", size: 48, color: "#fff", position: "bottom-left" as const },
+    ] };
+    const [a, b] = await Promise.all([native.render(moving as any, { format: "mp4" }), off.render(moving as any, { format: "mp4" })]);
     const s = ssim(a.data, b.data, 30);
     assert.ok(s >= 0.995, `SSIM ${s}`);
   });
