@@ -1,0 +1,236 @@
+{
+ "host": "Intel(R) Xeon(R) Processor @ 2.10GHz × 4, 16 GB, Node v22.23.5",
+ "date": "2026-11-29T03:14:41.894Z",
+ "runs": 3,
+ "warm": 0,
+ "results": {
+  "og-png": {
+   "legacy": {
+    "ms": 17.221882000000022,
+    "cpu": 20,
+    "bytes": 10424,
+    "peakMB": 91.33203125
+   },
+   "native": {
+    "ms": 18.316705999999982,
+    "cpu": 30,
+    "bytes": 10424,
+    "peakMB": 100.90234375
+   }
+  },
+  "quote-jpeg": {
+   "legacy": {
+    "ms": 42.76967299999998,
+    "cpu": 40,
+    "bytes": 39989,
+    "peakMB": 101.28515625
+   },
+   "native": {
+    "ms": 44.352704999999986,
+    "cpu": 50,
+    "bytes": 39989,
+    "peakMB": 110.43359375
+   }
+  },
+  "variants-png": {
+   "legacy": {
+    "ms": 28.65508700000001,
+    "cpu": 50,
+    "bytes": 18050,
+    "peakMB": 105.2109375
+   },
+   "native": {
+    "ms": 28.11779999999999,
+    "cpu": 50,
+    "bytes": 18050,
+    "peakMB": 116.26171875
+   }
+  },
+  "pdf": {
+   "legacy": {
+    "ms": 119.667326,
+    "cpu": 160,
+    "bytes": 4669,
+    "peakMB": 107.8359375
+   },
+   "native": {
+    "ms": 117.56455100000002,
+    "cpu": 150,
+    "bytes": 4669,
+    "peakMB": 119.3046875
+   }
+  },
+  "stat-gif": {
+   "legacy": {
+    "ms": 129.90796700000004,
+    "cpu": 350,
+    "bytes": 98572,
+    "peakMB": 113.0703125
+   },
+   "native": {
+    "ms": 143.566853,
+    "cpu": 390,
+    "bytes": 98572,
+    "peakMB": 119.54296875
+   }
+  },
+  "quote-mp4": {
+   "legacy": {
+    "ms": 803.034277,
+    "cpu": 2020,
+    "bytes": 28307,
+    "peakMB": 465.01171875
+   },
+   "native": {
+    "ms": 304.79485500000004,
+    "cpu": 740,
+    "bytes": 28928,
+    "peakMB": 234.01953125
+   }
+  },
+  "story-mp4": {
+   "legacy": {
+    "ms": 1440.5329140000001,
+    "cpu": 4030,
+    "bytes": 59609,
+    "peakMB": 629.42578125
+   },
+   "native": {
+    "ms": 477.394948,
+    "cpu": 1340,
+    "bytes": 55310,
+    "peakMB": 322.01953125
+   }
+  },
+  "story-audio-mp4": {
+   "legacy": {
+    "ms": 1612.1192,
+    "cpu": 4360,
+    "bytes": 205418,
+    "peakMB": 697.12890625
+   },
+   "native": {
+    "ms": 752.753952,
+    "cpu": 1580,
+    "bytes": 198732,
+    "peakMB": 324.046875
+   }
+  },
+  "story-video-mp4": {
+   "legacy": {
+    "ms": 4259.241506,
+    "cpu": 11300,
+    "bytes": 1044671,
+    "peakMB": 813.72265625
+   },
+   "native": {
+    "ms": 2710.9026,
+    "cpu": 8710,
+    "bytes": 1100751,
+    "peakMB": 509.17578125
+   }
+  },
+  "draft-video-mp4": {
+   "legacy": {
+    "ms": 1713.4571810000002,
+    "cpu": 3780,
+    "bytes": 419787,
+    "peakMB": 353.5546875
+   },
+   "native": {
+    "ms": 1012.423659,
+    "cpu": 2560,
+    "bytes": 442491,
+    "peakMB": 282.4140625
+   }
+  },
+  "html-mp4": {
+   "legacy": {
+    "ms": 490.27804100000003,
+    "cpu": 1240,
+    "bytes": 39551,
+    "peakMB": 379.796875
+   },
+   "native": {
+    "ms": 342.883771,
+    "cpu": 890,
+    "bytes": 43161,
+    "peakMB": 182.10546875
+   }
+  },
+  "preview-video": {
+   "legacy": {
+    "ms": 373.31259,
+    "cpu": 720,
+    "bytes": 361503,
+    "peakMB": 175.81640625
+   },
+   "native": {
+    "ms": 372.69522199999994,
+    "cpu": 710,
+    "bytes": 361503,
+    "peakMB": 181.4296875
+   }
+  },
+  "demons-keeper-mp4": {
+   "legacy": {
+    "ms": 9162.473559,
+    "cpu": 30130,
+    "bytes": 1484030,
+    "peakMB": 546.6640625
+   },
+   "native": {
+    "ms": 16031.407289,
+    "cpu": 56040,
+    "bytes": 1725860,
+    "peakMB": 275.87109375
+   }
+  },
+  "demons-summon-mp4": {
+   "legacy": {
+    "ms": 8622.189292000001,
+    "cpu": 28040,
+    "bytes": 1826539,
+    "peakMB": 856.64453125
+   },
+   "native": {
+    "ms": 11206.396095,
+    "cpu": 36580,
+    "bytes": 2216923,
+    "peakMB": 413.5
+   }
+  }
+ },
+ "stress": {
+  "legacy": {
+   "engine": "legacy",
+   "name": "story-mp4",
+   "ms": [
+    18851.52041
+   ],
+   "wall": 18851.653793,
+   "cpu": 69810,
+   "bytes": 59609,
+   "failures": 0,
+   "error": "",
+   "renders": 16,
+   "heapMB": 26.788632,
+   "peakMB": 7215.69921875
+  },
+  "native": {
+   "engine": "native",
+   "name": "story-mp4",
+   "ms": [
+    5539.237941
+   ],
+   "wall": 5539.426207,
+   "cpu": 18620,
+   "bytes": 55310,
+   "failures": 0,
+   "error": "",
+   "renders": 16,
+   "heapMB": 17.948872,
+   "peakMB": 523.7734375
+  }
+ }
+}

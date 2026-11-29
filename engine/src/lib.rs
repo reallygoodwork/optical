@@ -1,4 +1,10 @@
 //! Optical native engine: Takumi raster + in-process H.264 + MP4, behind a memory governor.
+/// Rust allocations (Takumi's per-frame scratch, bitmaps, YUV planes) go to mimalloc: it reuses
+/// large blocks across frames and returns idle memory to the OS, so RSS stays flat without the
+/// page-fault cost of mmapping every frame-sized buffer.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub mod governor;
 pub mod mp4;
 pub mod overlay;
@@ -107,6 +113,8 @@ fn tune_allocator() {
     }
     const M_TRIM_THRESHOLD: i32 = -1;
     const M_MMAP_THRESHOLD: i32 = -3;
+    // Applies to C allocations only (x264's per-encoder frame pools, allocated once per job);
+    // Rust allocations go to mimalloc.
     let mmap = std::env::var("OPTICAL_MMAP_THRESHOLD_KB").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(4096);
     mallopt(M_MMAP_THRESHOLD, mmap << 10);
     mallopt(M_TRIM_THRESHOLD, 1 << 20);

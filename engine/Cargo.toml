@@ -17,6 +17,7 @@ napi = { version = "3", default-features = false, features = ["napi8"] }
 napi-derive = "3"
 rayon = "1"
 parking_lot = "0.12"
+mimalloc = "0.1.52"
 
 [build-dependencies]
 napi-build = "2"
