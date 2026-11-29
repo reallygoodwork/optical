@@ -37,6 +37,33 @@ jobs:
       - name: Package checks (exports, types, tarball contents)
         run: npm run check:package
 
+  native:
+    name: Native engine (Rust) + output parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install ffmpeg + libx264 headers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg libx264-dev
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            engine/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('engine/Cargo.lock') }}
+      - run: npm ci
+      - run: cargo test --release --manifest-path engine/Cargo.toml
+      - run: npm run build:engine
+      - name: Output parity vs the legacy engine
+        run: npm run test:native
+      # Ratios against legacy on the same runner; no load test (it needs ~7 GB for legacy).
+      - name: Speed thresholds
+        run: node --import tsx bench/bench.ts --runs 3 --check bench/thresholds.json --stress 0 >> "$GITHUB_STEP_SUMMARY"
+
   browser:
     name: Browser capabilities + CSS conformance
     runs-on: ubuntu-latest

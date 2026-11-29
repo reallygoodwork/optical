@@ -7,13 +7,14 @@
  *   npm run bench -- --stress 16          # also: 16 parallel story renders (memory under load)
  *   npm run bench -- --engines native     # one engine only
  *   npm run bench -- --json bench/results/run.local.json
+ *   npm run bench:check                   # assert bench/thresholds.json (exit 1 on regression)
  *
  * Each measurement is a fresh child process. The parent samples the child's whole process tree
  * (node + any ffmpeg) every 5 ms for peak RSS, and the child reports CPU including its reaped
  * children. Wall time excludes process start-up and warm-up (fonts, wasm/addon load).
  */
 import { spawn } from "node:child_process";
-import { writeFileSync, mkdirSync } from "node:fs";
+import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { cpus, totalmem } from "node:os";
 import { dirname } from "node:path";
 import { CASES, type Engine } from "./cases.js";
@@ -21,13 +22,15 @@ import { treeRss } from "./proc.js";
 
 const argv = process.argv.slice(2);
 const opt = (k: string) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
+const jsonOut = opt("--json");
+const checkFile = opt("--check");
+const thresholds = checkFile ? JSON.parse(readFileSync(checkFile, "utf8")) : null;
 const runs = Number(opt("--runs") ?? 3);
 const warm = Number(opt("--warm") ?? 0);
-const stress = Number(opt("--stress") ?? 0);
-const stressCase = opt("--stress-case") ?? "story-mp4";
 const engines = (opt("--engines") ?? "legacy,native").split(",") as Engine[];
-const only = opt("--cases")?.split(",");
-const jsonOut = opt("--json");
+const only = opt("--cases")?.split(",") ?? (thresholds ? Object.keys(thresholds.cases) : undefined);
+const stress = Number(opt("--stress") ?? thresholds?.stress?.parallel ?? 0);
+const stressCase = opt("--stress-case") ?? thresholds?.stress?.case ?? "story-mp4";
 const cases = CASES.filter((c) => !only || only.includes(c.name));
 
 interface Sample { engine: Engine; name: string; ms: number[]; wall: number; cpu: number; bytes: number; failures: number; error: string; renders: number; peakMB: number }
@@ -95,4 +98,23 @@ console.log("\n" + md);
 if (jsonOut) {
   mkdirSync(dirname(jsonOut), { recursive: true });
   writeFileSync(jsonOut, JSON.stringify({ host, date: new Date().toISOString(), runs, warm, results, stress: stressRes }, null, 1));
+}
+
+if (thresholds) {
+  const fails: string[] = [];
+  for (const [name, t] of Object.entries<any>(thresholds.cases)) {
+    const L = results[name]?.legacy, N = results[name]?.native;
+    if (!L || !N) continue;
+    if (t.minSpeedup && L.ms / N.ms < t.minSpeedup) fails.push(`${name}: speed-up ${(L.ms / N.ms).toFixed(2)}× < ${t.minSpeedup}×`);
+    if (t.minCpuSaving && L.cpu / N.cpu < t.minCpuSaving) fails.push(`${name}: CPU saving ${(L.cpu / N.cpu).toFixed(2)}× < ${t.minCpuSaving}×`);
+    if (t.maxSizeRatio && N.bytes / L.bytes > t.maxSizeRatio) fails.push(`${name}: output ${(N.bytes / L.bytes).toFixed(2)}× legacy size > ${t.maxSizeRatio}×`);
+  }
+  const st = thresholds.stress, SL = stressRes.legacy, SN = stressRes.native;
+  if (st && SL && SN) {
+    if (SL.wall / SN.wall < st.minThroughputRatio) fails.push(`stress: throughput ${(SL.wall / SN.wall).toFixed(2)}× < ${st.minThroughputRatio}×`);
+    if (SL.peakMB / SN.peakMB < st.minMemoryRatio) fails.push(`stress: memory ${(SL.peakMB / SN.peakMB).toFixed(2)}× < ${st.minMemoryRatio}×`);
+    if (SN.failures > st.maxFailures) fails.push(`stress: ${SN.failures} native failures`);
+  }
+  console.log(fails.length ? `\nFAILED thresholds:\n  ${fails.join("\n  ")}` : "\nAll thresholds met.");
+  if (fails.length) process.exitCode = 1;
 }
