@@ -1,4 +1,4 @@
-import type { Backend, BaseVideo, ImageBytes, VideoReader } from "./backend.js";
+import type { Backend, BaseVideo, ImageBytes, NodeVideoSink, VideoReader } from "./backend.js";
 import { compileFrame, measureNode, type RgbaImage, type TNode } from "./compile.js";
 import { hashValue } from "./hash.js";
 import { settleTime } from "./motion.js";
@@ -477,6 +477,15 @@ export class Studio {
     const w = even(ps.width * scale), h = even(ps.height * scale);
     const [from, to] = this.frameRange(ps, o);
     const partial = from !== 0 || to !== ps.frames;
+    if (this.backend.encodeNodeVideo) {
+      const nb = this.backend.supportsBaseVideo && this.fastPaths ? baseVideoPlan(ps, from / ps.fps) : null;
+      const sink = await this.backend.encodeNodeVideo({
+        width: w, height: h, fps: ps.fps, format, quality: o.quality ?? 75, duration: (to - from) / ps.fps,
+        audio: partial ? [] : audioPlanFor(ps), base: nb?.video, signal: o.signal,
+        renderWidth: Math.round(ps.width * scale), renderHeight: Math.round(ps.height * scale), dpr: scale, css: ps.css, images,
+      });
+      if (sink) return this.renderNodeVideo(nb ? overlayScene(ps, nb.pl) : ps, sink, scale, o, from, to);
+    }
     const base = this.backend.supportsBaseVideo && this.fastPaths ? baseVideoPlan(ps, from / ps.fps) : null;
     const sink = await this.backend.encodeVideo({
       width: w, height: h, fps: ps.fps, format, quality: o.quality ?? 75, duration: (to - from) / ps.fps,
@@ -490,6 +499,47 @@ export class Studio {
     } catch (e) {
       sink.abort();
       throw e;
+    }
+  }
+
+  /** Native path: compiled frames go straight to the backend; duplicates become holds. */
+  private async renderNodeVideo(ps: PreparedScene, sink: NodeVideoSink, scale: number, o: RenderOptions, from: number, to: number) {
+    const readers = await this.openReaders(ps, scale, from);
+    const timeCss = hasTimeCss(ps.css);
+    const inflight: Promise<void>[] = [];
+    let prevSig: string | null = null;
+    let rendered = 0;
+    try {
+      for (let f = from; f < to; f++) {
+        o.signal?.throwIfAborted();
+        const vf = new Map<string, RgbaImage | null>();
+        for (const pl of ps.videos) vf.set(pl.id, await readers.fetch(pl.id, f));
+        const sf = ps.sources.length ? await this.sourceFrames(ps, f / ps.fps, f, scale) : null;
+        const node = compileFrame(ps, f / ps.fps, { video: (id) => vf.get(id), source: (id) => sf?.get(id) });
+        const timeMs = Math.round((f / ps.fps) * 1000);
+        const sig = frameSignature(node, timeCss ? timeMs : 0);
+        let p: Promise<void>;
+        if (sig === prevSig) p = sink.hold(f - from);
+        else {
+          rendered++;
+          prevSig = sig;
+          p = sink.frame(node, f - from, timeMs);
+        }
+        p.catch(() => {});
+        inflight.push(p);
+        if (inflight.length >= sink.window) await inflight.shift();
+        if ((f - from) % 30 === 0) o.onProgress?.({ frame: f - from, frames: to - from });
+      }
+      await Promise.all(inflight);
+      const data = await sink.finish(to - from);
+      this.lastStats = { frames: to - from, rendered };
+      return { data, frames: to - from };
+    } catch (e) {
+      await Promise.allSettled(inflight);
+      sink.abort();
+      throw e;
+    } finally {
+      readers.close();
     }
   }
 

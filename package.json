@@ -65,7 +65,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "demo": "tsx scripts/demo.ts",
-    "bench": "tsx scripts/bench.ts",
+    "bench": "node --import tsx bench/bench.ts",
     "test:browser": "tsx test/browser/run.ts",
     "test:conformance": "tsx test/conformance/run.ts",
     "test:all": "npm run typecheck && npm test && npm run test:browser && npm run test:conformance",
@@ -75,7 +75,9 @@
     "release": "semantic-release",
     "prepare": "npm run build",
     "site": "python3 -m http.server 8080 -d site",
-    "site:og": "tsx scripts/site/og.ts"
+    "site:og": "tsx scripts/site/og.ts",
+    "build:engine": "cargo build --release --manifest-path engine/Cargo.toml && cp engine/target/release/liboptical_engine.so engine/optical-engine.node",
+    "bench:legacy": "tsx scripts/bench.ts"
   },
   "dependencies": {
     "@takumi-rs/core": "2.22.1",

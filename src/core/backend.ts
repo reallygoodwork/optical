@@ -95,6 +95,31 @@ export interface VideoSink {
   abort(): void;
 }
 
+/**
+ * A sink that takes compiled frames instead of pixels: the backend rasterises and encodes them
+ * itself, so frame buffers never enter the JS heap. Pictures are numbered by `pts` (frames from
+ * the start of the clip); a frame that repeats the previous picture is `hold`, which costs
+ * nothing in variable-frame-rate output.
+ */
+export interface NodeVideoSink {
+  frame(node: TNode, pts: number, timeMs: number): Promise<void>;
+  hold(pts: number): Promise<void>;
+  /** `frames`: total frames in the clip (its end). */
+  finish(frames: number): Promise<Uint8Array>;
+  abort(): void;
+  /** How many frames the caller should keep in flight. */
+  readonly window: number;
+}
+
+export interface NodeVideoEncodeOptions extends VideoEncodeOptions {
+  /** Raster size before the crop to even dimensions (device px). */
+  renderWidth: number;
+  renderHeight: number;
+  dpr: number;
+  css: string[];
+  images: ImageBytes[];
+}
+
 export interface FontFaceInput {
   family: string;
   src: string;
@@ -127,6 +152,8 @@ export interface Backend {
   typst?(source: string, opts: { inputs?: Record<string, string>; fontFiles?: Uint8Array[] }): Promise<Uint8Array>;
   /** Encoder can composite a background video itself (VideoEncodeOptions.base). */
   readonly supportsBaseVideo?: boolean;
+  /** Optional: rasterise + encode compiled frames natively. Resolves null when it can't take this job. */
+  encodeNodeVideo?(opts: NodeVideoEncodeOptions): Promise<NodeVideoSink | null>;
   /** Can this backend encode this video format right now? */
   canEncode?(format: VideoFormat): Promise<boolean>;
 }
