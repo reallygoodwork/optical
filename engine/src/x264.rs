@@ -58,7 +58,8 @@ impl Encoder {
       p.i_fps_den = 1;
       p.i_timebase_num = 1;
       p.i_timebase_den = c.fps;
-      p.b_vfr_input = 1;
+      // pictures are numbered consecutively (see video::retime); rate control sees a steady rate
+      p.b_vfr_input = 0;
       p.i_threads = c.threads.max(1) as i32;
       p.b_sliced_threads = 0;
       // threaded lookahead: frames are analysed ahead on their own thread instead of inside encode()
@@ -107,10 +108,11 @@ impl Encoder {
     }
   }
 
-  pub fn encode(&mut self, img: &I420, pts: i64) -> Result<Option<Sample>, String> {
+  /// `force_p`: code this picture as a reference (P) frame, so no B-frame spans it.
+  pub fn encode(&mut self, img: &I420, pts: i64, force_p: bool) -> Result<Option<Sample>, String> {
     unsafe {
       self.pic.i_pts = pts;
-      self.pic.i_type = 0;
+      self.pic.i_type = if force_p { sys::X264_TYPE_P as i32 } else { sys::X264_TYPE_AUTO as i32 };
       self.pic.img.plane[0] = img.y.as_ptr() as *mut u8;
       self.pic.img.plane[1] = img.u.as_ptr() as *mut u8;
       self.pic.img.plane[2] = img.v.as_ptr() as *mut u8;

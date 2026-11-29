@@ -1,6 +1,7 @@
 //! RGBA → I420 (BT.709, limited range), parallel over row pairs.
 use rayon::prelude::*;
 
+#[derive(Clone)]
 pub struct I420 {
   pub width: u32,
   pub height: u32,

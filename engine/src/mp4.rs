@@ -70,7 +70,7 @@ fn moov(t: &VideoTrack, first_offset: u64) -> Vec<u8> {
   let dts0 = t.samples.first().map(|s| s.2).unwrap_or(0);
   let min_pts = t.samples.iter().map(|s| s.1).min().unwrap_or(0);
   let shift = min_pts - dts0; // presentation delay introduced by reordering
-  let media_dur = (t.end - dts0).max(0) as u64;
+  let media_dur = (t.end - min_pts).max(0) as u64;
   let present_dur = (t.end - min_pts).max(0) as u64;
   let movie_dur = present_dur * MOVIE_TS as u64 / t.timescale as u64;
   let mut w = W(Vec::new());
@@ -135,9 +135,11 @@ fn stbl(w: &mut W, t: &VideoTrack, first_offset: u64, dts0: i64) {
   // stts: decode-time deltas, run-length encoded
   let n = t.samples.len();
   let mut deltas: Vec<u32> = Vec::with_capacity(n);
-  let max_pts = t.samples.iter().map(|s| s.1).max().unwrap_or(0);
+  // Track duration (sum of deltas) is the presented length, end − first pts, as ffmpeg writes it;
+  // the edit list skips the B-frame reorder delay at the start.
+  let shift = t.samples.iter().map(|s| s.1).min().unwrap_or(0) - t.samples.first().map(|s| s.2).unwrap_or(0);
   for i in 0..n {
-    let d = if i + 1 < n { t.samples[i + 1].2 - t.samples[i].2 } else { t.end - max_pts };
+    let d = if i + 1 < n { t.samples[i + 1].2 - t.samples[i].2 } else { t.end - t.samples[i].2 - shift };
     deltas.push(d.max(1) as u32);
   }
   let runs = rle(&deltas);
@@ -172,4 +174,89 @@ fn rle(v: &[u32]) -> Vec<(u32, u32)> {
     }
   }
   out
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Reading back files this muxer wrote (for joining chunks without ffmpeg)
+ * ----------------------------------------------------------------------------------------*/
+
+fn be32(b: &[u8], o: usize) -> Result<u32, String> {
+  b.get(o..o + 4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]])).ok_or_else(|| "truncated mp4".into())
+}
+
+/// Find the first child box `kind` within b[start..end]; returns (body start, box end).
+fn find(b: &[u8], start: usize, end: usize, kind: &[u8; 4]) -> Result<(usize, usize), String> {
+  let mut o = start;
+  while o + 8 <= end {
+    let size = be32(b, o)? as usize;
+    if size < 8 || o + size > end { return Err("bad box size".into()); }
+    if &b[o + 4..o + 8] == kind { return Ok((o + 8, o + size)); }
+    o += size;
+  }
+  Err(format!("no {} box", String::from_utf8_lossy(kind)))
+}
+
+fn path(b: &[u8], kinds: &[&[u8; 4]]) -> Result<(usize, usize), String> {
+  let (mut s, mut e) = (0, b.len());
+  for k in kinds {
+    (s, e) = find(b, s, e, k)?;
+  }
+  Ok((s, e))
+}
+
+fn table(b: &[u8], body: usize, stride: usize) -> Result<Vec<(u32, u32)>, String> {
+  let n = be32(b, body + 4)? as usize;
+  (0..n).map(|i| Ok((be32(b, body + 8 + i * stride)?, if stride > 4 { be32(b, body + 12 + i * stride)? } else { 0 }))).collect()
+}
+
+pub struct Parsed {
+  pub width: u32,
+  pub height: u32,
+  pub timescale: u32,
+  pub sps: Vec<u8>,
+  pub pps: Vec<u8>,
+  /// (data, pts, key) in decode order; pts presentation-relative (edit list applied)
+  pub samples: Vec<(Vec<u8>, i64, bool)>,
+  /// presented length in timescale ticks
+  pub length: i64,
+}
+
+/// Parse a single-track H.264 MP4 written by `mux`.
+pub fn parse(b: &[u8]) -> Result<Parsed, String> {
+  let stbl = path(b, &[b"moov", b"trak", b"mdia", b"minf", b"stbl"])?;
+  let (mdhd, _) = path(b, &[b"moov", b"trak", b"mdia", b"mdhd"])?;
+  let timescale = be32(b, mdhd + 12)?;
+  let length = be32(b, mdhd + 16)? as i64;
+  let shift = match path(b, &[b"moov", b"trak", b"edts", b"elst"]) { Ok((e, _)) => be32(b, e + 12)? as i32 as i64, Err(_) => 0 };
+  let (stsd, _) = find(b, stbl.0, stbl.1, b"stsd")?;
+  let avc1 = stsd + 8;
+  let width = u16::from_be_bytes([b[avc1 + 8 + 24], b[avc1 + 8 + 25]]) as u32;
+  let height = u16::from_be_bytes([b[avc1 + 8 + 26], b[avc1 + 8 + 27]]) as u32;
+  let (avcc, _) = find(b, avc1 + 8 + 78, be32(b, avc1)? as usize + avc1, b"avcC")?;
+  let sps_len = u16::from_be_bytes([b[avcc + 6], b[avcc + 7]]) as usize;
+  let sps = b[avcc + 8..avcc + 8 + sps_len].to_vec();
+  let p = avcc + 8 + sps_len + 1;
+  let pps_len = u16::from_be_bytes([b[p], b[p + 1]]) as usize;
+  let pps = b[p + 2..p + 2 + pps_len].to_vec();
+  let stts = table(b, find(b, stbl.0, stbl.1, b"stts")?.0, 8)?;
+  let ctts = match find(b, stbl.0, stbl.1, b"ctts") { Ok((c, _)) => table(b, c, 8)?, Err(_) => vec![] };
+  let (stsz, _) = find(b, stbl.0, stbl.1, b"stsz")?;
+  let n = be32(b, stsz + 8)? as usize;
+  let sizes: Vec<usize> = (0..n).map(|i| be32(b, stsz + 12 + i * 4).map(|v| v as usize)).collect::<Result<_, _>>()?;
+  let mut off = be32(b, find(b, stbl.0, stbl.1, b"stco")?.0 + 8)? as usize;
+  let keys: Option<Vec<u32>> = find(b, stbl.0, stbl.1, b"stss").ok().map(|(s, _)| table(b, s, 4).map(|t| t.into_iter().map(|x| x.0).collect())).transpose()?;
+  let expand = |t: &[(u32, u32)]| t.iter().flat_map(|&(c, d)| std::iter::repeat_n(d as i64, c as usize)).collect::<Vec<i64>>();
+  let deltas = expand(&stts);
+  let offs = if ctts.is_empty() { vec![0; n] } else { expand(&ctts) };
+  if deltas.len() != n || offs.len() != n { return Err("sample tables disagree".into()); }
+  let mut samples = Vec::with_capacity(n);
+  let mut dts = 0i64;
+  for i in 0..n {
+    let data = b.get(off..off + sizes[i]).ok_or("sample past end of file")?.to_vec();
+    off += sizes[i];
+    let key = keys.as_ref().is_none_or(|k| k.binary_search(&(i as u32 + 1)).is_ok());
+    samples.push((data, dts + offs[i] - shift, key));
+    dts += deltas[i];
+  }
+  Ok(Parsed { width, height, timescale, sps, pps, samples, length })
 }

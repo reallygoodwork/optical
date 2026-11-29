@@ -508,7 +508,7 @@ export class Studio {
     const timeCss = hasTimeCss(ps.css);
     const inflight: Promise<void>[] = [];
     let prevSig: string | null = null;
-    let rendered = 0;
+    let rendered = 0, lastCoded = from;
     try {
       for (let f = from; f < to; f++) {
         o.signal?.throwIfAborted();
@@ -519,10 +519,17 @@ export class Studio {
         const timeMs = Math.round((f / ps.fps) * 1000);
         const sig = frameSignature(node, timeCss ? timeMs : 0);
         let p: Promise<void>;
-        if (sig === prevSig) p = sink.hold(f - from);
-        else {
+        if (sig === prevSig) {
+          // Held frames cost nothing, but code one per second and the last two: tools that
+          // re-encode (ffmpeg, upload pipelines) ignore a final sample's duration and extend the
+          // last frame by the gap before it, so the clip must end on two consecutive frames.
+          const code = f >= to - 2 || f - lastCoded >= ps.fps;
+          p = sink.hold(f - from, code);
+          if (code) lastCoded = f;
+        } else {
           rendered++;
           prevSig = sig;
+          lastCoded = f;
           p = sink.frame(node, f - from, timeMs);
         }
         p.catch(() => {});

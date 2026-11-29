@@ -167,6 +167,33 @@ impl Engine {
     video::estimate_bytes(&encoder_config(&opts), opts.in_flight.unwrap_or_else(cores)) as f64
   }
 
+  /// Concatenate MP4 chunks this engine wrote (same size and encoder settings) on one timeline,
+  /// without re-encoding. Each chunk must start on a keyframe (they all do).
+  #[napi]
+  pub fn join_mp4(&self, chunks: Vec<Buffer>) -> Result<Buffer> {
+    let mut all: Vec<(Vec<u8>, i64, i64, bool)> = Vec::new();
+    let mut real = Vec::new();
+    let mut at = 0i64;
+    let mut head: Option<mp4::Parsed> = None;
+    for c in &chunks {
+      let mut p = mp4::parse(c).map_err(err)?;
+      if let Some(h) = &head {
+        if (h.width, h.height, h.timescale, &h.sps, &h.pps) != (p.width, p.height, p.timescale, &p.sps, &p.pps) {
+          return Err(err("chunks were encoded with different settings"));
+        }
+      }
+      for (data, pts, key) in p.samples.drain(..) {
+        real.push(pts + at);
+        all.push((data, 0, 0, key));
+      }
+      at += p.length;
+      head.get_or_insert(p);
+    }
+    let h = head.ok_or_else(|| err("no chunks"))?;
+    let samples = video::decode_times(all, real, at);
+    Ok(mp4::mux(&mp4::VideoTrack { width: h.width, height: h.height, timescale: h.timescale, sps: h.sps, pps: h.pps, samples, end: at }).into())
+  }
+
   /// Video encoders allowed to run at once (default: core count). Others wait their turn.
   #[napi]
   pub fn set_max_jobs(&self, n: u32) {
@@ -204,6 +231,8 @@ impl Task for RenderTask {
       "raw" => return Ok(bmp.into_raw()),
       "png" => OutputFormat::Png,
       "jpeg" => OutputFormat::Jpeg { quality: q },
+      // like @takumi-rs/core: no quality means lossless
+      "webp" if o.quality.is_none() => OutputFormat::WebPLossless,
       "webp" => OutputFormat::WebP { quality: q },
       f => return Err(err(format!("unknown still format {f}"))),
     };

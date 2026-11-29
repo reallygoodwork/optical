@@ -103,7 +103,8 @@ export interface VideoSink {
  */
 export interface NodeVideoSink {
   frame(node: TNode, pts: number, timeMs: number): Promise<void>;
-  hold(pts: number): Promise<void>;
+  /** Hold the previous picture. `code`: emit it as a coded frame anyway (keeps the timeline dense). */
+  hold(pts: number, code?: boolean): Promise<void>;
   /** `frames`: total frames in the clip (its end). */
   finish(frames: number): Promise<Uint8Array>;
   abort(): void;

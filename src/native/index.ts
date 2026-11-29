@@ -23,6 +23,7 @@ export interface NativeEngine {
   tryReserve(bytes: number, job: boolean): Reservation | null;
   estimateVideoBytes(opts: Parameters<NativeEngine["openVideo"]>[0]): number;
   setMaxJobs(n: number): void;
+  joinMp4(chunks: Buffer[]): Buffer;
   registerFont(name: string, data: Buffer, weight?: number, italic?: boolean): void;
   putImage(src: string, data: Buffer): void;
   hasImage(src: string): boolean;
@@ -72,7 +73,11 @@ export interface NativeBackendOptions extends NodeBackendOptions {
   constantFrameRate?: boolean;
   /** x264 threads per job. Default min(4, cores). */
   encoderThreads?: number;
-  /** x264 B-frames. Default 3 (as x264 veryfast). */
+  /**
+   * x264 B-frames. Default: 3 (as x264 veryfast) for constant-frame-rate output, 0 for variable
+   * frame rate, where B-frames across held frames make ffmpeg-based re-encoders (upload
+   * pipelines) mistime the clip's end.
+   */
   bframes?: number;
   /** Process-wide memory budget for native jobs in MB (default: half of RAM / cgroup limit; env OPTICAL_MEMORY_MB). */
   memoryBudgetMB?: number;
@@ -133,6 +138,18 @@ export class NativeBackend extends NodeBackend {
     return { json, frames };
   }
 
+  /** Join chunks natively (no ffmpeg concat); audio, if any, is laid under afterwards. */
+  override async join(chunks: Uint8Array[], o: { format: "mp4" | "webm"; duration: number; audio: Parameters<NodeBackend["join"]>[1]["audio"] }) {
+    if (o.format !== "mp4") return super.join(chunks, o);
+    let video: Uint8Array;
+    try {
+      video = this.engine.joinMp4(chunks.map(buf));
+    } catch {
+      return super.join(chunks, o); // chunks from another encoder
+    }
+    return o.audio.length ? this.muxAudio(video, { format: "mp4", duration: o.duration, audio: o.audio }) : video;
+  }
+
   override async render(node: TNode, o: RenderFrameOptions) {
     const dpr = o.dpr ?? 1;
     const { json, frames } = this.serialize(node, o.images);
@@ -150,10 +167,12 @@ export class NativeBackend extends NodeBackend {
     if (o.format !== "mp4") return null;
     const window = Math.max(2, this.concurrency);
     const crf = Math.round(35 - (Math.max(0, Math.min(100, o.quality)) / 100) * 20);
+    // With a background video every frame is a new picture: holds still encode (overlay unchanged).
+    const cfr = !!this.n.constantFrameRate || !!o.base;
     for (const i of o.images) if (this.putImages.get(i.src) !== i.data) (this.engine.putImage(i.src, buf(i.data)), this.putImages.set(i.src, i.data));
     const vopts = {
       width: o.width, height: o.height, renderWidth: o.renderWidth, renderHeight: o.renderHeight, dpr: o.dpr, fps: o.fps, crf,
-      preset: this.n.x264Preset, threads: this.n.encoderThreads, bframes: this.n.bframes, css: o.css, inFlight: window,
+      preset: this.n.x264Preset, threads: this.n.encoderThreads, bframes: this.n.bframes ?? (cfr ? 3 : 0), css: o.css, inFlight: window,
       ...(o.base ? { baseArgs: baseDecodeArgs(o.base, o.width, o.height, o.fps, Math.round(o.duration * o.fps)), ffmpeg: this.ffmpeg } : {}),
     };
     const reservation = await admit(this.engine, this.engine.estimateVideoBytes(vopts), true, o.signal);
@@ -165,8 +184,6 @@ export class NativeBackend extends NodeBackend {
       wake();
       throw e;
     }
-    // With a background video every frame is a new picture: holds still encode (overlay unchanged).
-    const cfr = !!this.n.constantFrameRate || !!o.base;
     let seq = 0;
     return {
       window,
@@ -174,7 +191,7 @@ export class NativeBackend extends NodeBackend {
         const { json, frames } = this.serialize(node);
         return job.addFrame(seq++, pts, json, timeMs, frames);
       },
-      hold: (pts) => (cfr ? job.addFrame(seq++, pts, null) : Promise.resolve()),
+      hold: (pts, code) => (cfr || code ? job.addFrame(seq++, pts, null) : Promise.resolve()),
       finish: async (frames) => {
         const mp4 = await job.finish(frames).finally(wake);
         const video = new Uint8Array(mp4.buffer, mp4.byteOffset, mp4.byteLength);
