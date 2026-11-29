@@ -84,7 +84,7 @@ impl X264 {
       let high = CString::new("high").unwrap();
       lib.x264_param_apply_profile(&mut p, high.as_ptr());
 
-      let h = lib.x264_encoder_open_164(&mut p);
+      let h = lib.encoder_open(&mut p);
       if h.is_null() {
         return Err("x264_encoder_open failed".into());
       }
