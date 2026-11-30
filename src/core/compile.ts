@@ -76,19 +76,109 @@ export function compileFrame(ps: PreparedScene, t: number, media: FrameMedia): T
   };
 }
 
+/* ---------------------------------------------------------------------------------------------
+ * Layer decomposition for compositing backends
+ * -------------------------------------------------------------------------------------------*/
+
+/** The part of a pose a compositor applies to a cached layer raster (CSS order: translate, scale, rotate). */
+export interface CompositePose {
+  /** CSS px */
+  x: number;
+  y: number;
+  scale: number;
+  /** degrees */
+  rotate: number;
+  opacity: number;
+}
+
+export interface LayerPart {
+  id: string;
+  /** Root (transparent, no clipping) holding only this layer, with the composite part of its pose removed. */
+  node: TNode;
+  /** Child indices from the root to the element the pose transforms (its transform-origin box). */
+  path: number[];
+  pose: CompositePose;
+}
+
+/** Style keys that make a layer depend on what's beneath it, or that the compositor can't separate. */
+const ENTANGLED = /^(transform|translate|rotate|scale|opacity|filter|mixBlendMode|backdropFilter|zIndex|transformOrigin|isolation|perspective)$/;
+const ENTANGLED_CSS = /mix-blend-mode|backdrop-filter|background-attachment\s*:\s*fixed/;
+
+/**
+ * Can every top-level layer of this scene be rasterised on its own and composited (source-over,
+ * in order)? True for layers that are absolutely positioned boxes (all top-level layers are) with
+ * no blending against what's beneath them.
+ */
+export function canCompositeLayers(ps: PreparedScene): boolean {
+  if (ps.css.some((c) => ENTANGLED_CSS.test(c))) return false;
+  return ps.layers.every((pl) => {
+    const l = pl.layer;
+    if (l.style && Object.keys(l.style).some((k) => ENTANGLED.test(k))) return false;
+    if (l.type === "node" && (ENTANGLED_CSS.test(l.css ?? "") || ENTANGLED_CSS.test(l.html ?? "") || (l.node && ENTANGLED_CSS.test(JSON.stringify(l.node))))) return false;
+    if (l.type === "group" && JSON.stringify(l).match(/mixBlendMode|backdropFilter|mix-blend-mode|backdrop-filter/)) return false;
+    return true;
+  });
+}
+
+/**
+ * The frame at time `t` as separate layers: a background root plus, per visible top-level layer,
+ * a root holding just that layer at its rest pose and the pose to composite it with. Scale > 1
+ * stays baked into the layer (rasterised at size, never upscaled); blur, wipe and typewriter are
+ * content, so they stay in the node too.
+ */
+export function compileLayers(ps: PreparedScene, t: number, media: FrameMedia): { base: TNode; layers: LayerPart[] } {
+  const full = compileFrame(ps, t, media);
+  const rootStyle = { ...(full as any).style };
+  const base: TNode = { type: "container", style: rootStyle, children: [] };
+  const soloStyle = { ...rootStyle, overflow: "visible" };
+  delete soloStyle.backgroundColor;
+  delete soloStyle.backgroundImage;
+  const layers: LayerPart[] = [];
+  const { brand, width: W, height: H } = ps;
+  for (const pl of ps.layers) {
+    if (!visible(pl, t, ps)) continue;
+    const raw = poseAt(pl.layer, pl.start, pl.end, ps.duration > 0 ? t : 1e6, brand, Math.min(W, H));
+    // Never upscale a raster: while a layer is above scale 1 it's drawn once at its largest
+    // scale and composited down from there (one raster for a whole Ken Burns); at ≤ 1 the
+    // rest-pose raster is used, so settled frames stay exact.
+    const R = raw.scale > 1 + 1e-4 ? maxScale(pl, ps) : 1;
+    const pose: CompositePose = { x: raw.x, y: raw.y, scale: raw.scale / R, rotate: raw.rotate, opacity: Math.max(0, raw.opacity) };
+    const node = layerNode(pl, ps, t, media, true, (p) => ({ ...p, x: 0, y: 0, rotate: 0, opacity: 1, scale: R }));
+    if (!node) continue;
+    const outer = boxStyle(pl.layer, W, H, brand, true).outer !== undefined;
+    layers.push({ id: pl.id, node: { type: "container", style: soloStyle, children: [node] }, path: outer ? [0, 0] : [0], pose });
+  }
+  return { base, layers };
+}
+
+const maxScales = new WeakMap<PreparedLayer, number>();
+/** Largest scale a layer reaches while visible (sampled per frame), rounded up to 1/1000. */
+function maxScale(pl: PreparedLayer, ps: PreparedScene): number {
+  let m = maxScales.get(pl);
+  if (m === undefined) {
+    m = 1;
+    const end = Number.isFinite(pl.end) ? Math.min(pl.end, ps.duration) : ps.duration;
+    for (let t = Math.max(0, pl.start); t < end; t += 1 / ps.fps) m = Math.max(m, poseAt(pl.layer, pl.start, pl.end, t, ps.brand, Math.min(ps.width, ps.height)).scale);
+    m = Math.ceil(m * 1000) / 1000;
+    maxScales.set(pl, m);
+  }
+  return m;
+}
+
 function visible(pl: PreparedLayer, t: number, ps: PreparedScene) {
   if (ps.duration <= 0) return true;
   const eps = 1e-6;
   return t + eps >= pl.start && t < pl.end - eps;
 }
 
-function layerNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, top: boolean): TNode | null {
+function layerNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, top: boolean, poseFn?: (p: Pose) => Pose): TNode | null {
   const { brand, width: W, height: H } = ps;
   const l = pl.layer;
   const inTime = visible(pl, t, ps);
   if (!inTime && top) return null;
   // Stills (no duration) always show the settled pose: entrances finished, no exits.
-  const pose = poseAt(l, pl.start, pl.end, ps.duration > 0 ? t : 1e6, brand, Math.min(W, H));
+  let pose = poseAt(l, pl.start, pl.end, ps.duration > 0 ? t : 1e6, brand, Math.min(W, H));
+  if (poseFn) pose = poseFn(pose);
   if (!inTime) pose.opacity = 0;
 
   const box = boxStyle(l, W, H, brand, top);

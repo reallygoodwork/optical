@@ -217,6 +217,22 @@ const studio = createNodeStudio({
 });
 ```
 
+### Native engine: `@reallygoodwork/optical/native`
+
+The same studio API, but rendering and H.264 encoding happen in-process in Rust: Takumi, libx264 and an MP4 muxer, with no frame pipe to ffmpeg.
+- Held frames are never encoded.
+- Background video is composited in YUV.
+- Every job reserves memory and an encoder slot before it starts, so a burst of requests queues instead of exhausting RAM.
+
+Text-motion MP4s render 3.5–3.8× faster, and continuously animated reels about 1.5× faster (with a layer compositor). Under a 16-request burst it delivers 4.4× the throughput in 1/11 of the peak memory. Stills are byte-identical to the Node backend.
+
+```ts
+import { createNativeStudio, loadBrand } from "@reallygoodwork/optical/native";
+const studio = createNativeStudio({ brand: await loadBrand("brand.json") });   // npm run build:engine first
+```
+
+Build it with `npm run build:engine` (needs Rust and `libx264-dev`), or `npm run build:engine:permissive` for an OpenH264-only build with no GPL code. When x264 isn't built in or installed, the engine encodes with OpenH264 automatically. The CLI and MCP server use it automatically when it's built. [docs/native-engine.md](docs/native-engine.md) covers the design, tuning knobs, benchmarks (`npm run bench`) and the parity tests (`npm run test:native`).
+
 ### On the user's device: `@reallygoodwork/optical/browser`
 
 Uses Takumi compiled to WebAssembly, and WebCodecs (through [Mediabunny](https://mediabunny.dev)) to decode source media and encode MP4/WebM. Rendering on the device costs you nothing. When a job is too big for the device, it goes to your server.
@@ -421,6 +437,9 @@ npm run test:browser      # real Chrome: WASM, WebCodecs, Canvas/WebGL/WebGPU, w
 npm run test:conformance  # 91 CSS cases against Chrome; fails only on regressions from the baseline
 npm run test:all          # all of the above plus typecheck
 npm run perf              # the performance table above
+npm run test:native       # native engine output parity vs the Node backend (needs npm run build:engine)
+npm run bench             # legacy vs native: wall, CPU, size, peak RSS; --stress 16 for load
+npm run bench:check       # fail if native falls below bench/thresholds.json
 ```
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every pull request.
@@ -464,6 +483,9 @@ The commit type decides the version:
 ```
 src/core        platform-neutral: schema, tokens, motion, compile, edit, validate, templates, studio
 src/node        native Takumi + ffmpeg backend; NodeStudio (plan/join), loadBrand
+src/native      NativeBackend: drives the Rust engine (render, encode, join, admission)
+engine/         Rust engine: Takumi raster, I420, libx264, MP4 mux, YUV overlay, memory governor
+bench/          legacy-vs-native benchmark harness, corpus and thresholds
 src/browser     Takumi WASM + Mediabunny/WebCodecs backend; routing BrowserStudio
 src/server      createRenderHandler (Request → Response)
 src/agent       tool definitions, MCP server, CLI

@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { parseArgs } from "node:util";
 import { createNodeStudio, loadBrand } from "../node/index.js";
+import { createNativeStudio, nativeAvailable } from "../native/index.js";
 import { createRenderHandler } from "../server/index.js";
 import { serveMcp } from "./index.js";
 
@@ -43,7 +44,9 @@ if (!brandPath) {
   console.error("Missing --brand (or OPTICAL_BRAND)");
   process.exit(1);
 }
-const studio = createNodeStudio({ brand: await loadBrand(brandPath) });
+// The native engine when it's built (npm run build:engine); OPTICAL_ENGINE=legacy forces the ffmpeg path.
+const useNative = process.env.OPTICAL_ENGINE !== "legacy" && nativeAvailable();
+const studio = (useNative ? createNativeStudio : createNodeStudio)({ brand: await loadBrand(brandPath) });
 
 async function inputFrom(t: string | undefined) {
   if (!t) throw new Error("Pass a scene file or template name");
