@@ -40,18 +40,49 @@ export interface NativeEngine {
 let cached: NativeEngine | null | undefined;
 let mod: any;
 const loadEngineModule = () => mod;
-/** Load the compiled engine (`npm run build:engine`), or null when it isn't built for this platform. */
+let loadedFrom: string | null = null;
+
+/** npm package holding the prebuilt engine for this machine, or null where none is published. */
+export function enginePackage(): string | null {
+  const { platform, arch } = process;
+  if (platform === "darwin" && (arch === "arm64" || arch === "x64")) return `@reallygoodwork/optical-engine-darwin-${arch}`;
+  if (platform === "linux" && (arch === "arm64" || arch === "x64")) {
+    // prebuilt engines are glibc; musl (Alpine) builds from source
+    const glibc = (process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header?.glibcVersionRuntime;
+    return glibc ? `@reallygoodwork/optical-engine-linux-${arch}-gnu` : null;
+  }
+  return null;
+}
+
+/**
+ * Load the engine, or null when there's none for this machine. Looks in order at
+ * $OPTICAL_ENGINE_PATH, a local build (`npm run build:engine` → engine/optical-engine.node), then
+ * the prebuilt optional dependency npm installed for this platform.
+ */
 export function loadEngine(): NativeEngine | null {
   if (cached !== undefined) return cached;
-  const path = process.env.OPTICAL_ENGINE_PATH ?? fileURLToPath(new URL("../../engine/optical-engine.node", import.meta.url));
-  try {
-    mod = createRequire(import.meta.url)(path);
-    cached = new mod.Engine() as NativeEngine;
-  } catch {
-    cached = null;
+  const require = createRequire(import.meta.url);
+  const candidates: string[] = [];
+  if (process.env.OPTICAL_ENGINE_PATH) candidates.push(process.env.OPTICAL_ENGINE_PATH);
+  candidates.push(fileURLToPath(new URL("../../engine/optical-engine.node", import.meta.url)));
+  const pkg = enginePackage();
+  if (pkg) candidates.push(pkg);
+  cached = null;
+  for (const c of candidates) {
+    try {
+      mod = require(c);
+      cached = new mod.Engine() as NativeEngine;
+      loadedFrom = c;
+      break;
+    } catch {
+      // not built / not installed here: try the next
+    }
   }
   return cached;
 }
+
+/** Where the engine was loaded from (a path or package name), for diagnostics. */
+export const engineSource = () => (loadEngine(), loadedFrom);
 
 /*
  * Admission: every job reserves its memory (and video jobs an encoder slot) before starting.
@@ -110,7 +141,7 @@ export class NativeBackend extends NodeBackend {
   constructor(o: NativeBackendOptions = {}) {
     super({ concurrency: availableParallelism(), ...o });
     const e = loadEngine();
-    if (!e) throw new Error("Optical native engine not built: run `npm run build:engine` (needs Rust and libx264-dev).");
+    if (!e) throw new Error(`Optical native engine not available for ${process.platform}-${process.arch}: no prebuilt package installed${enginePackage() ? ` (${enginePackage()})` : ""}. Build one with \`npm run build:engine\` (Rust), or use createNodeStudio.`);
     this.engine = e;
     this.n = o;
     if (o.memoryBudgetMB) e.setMemoryBudget(o.memoryBudgetMB);

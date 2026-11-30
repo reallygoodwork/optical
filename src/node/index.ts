@@ -43,13 +43,14 @@ export class NodeBackend implements Backend {
   }
 
   async registerFonts(faces: FontFaceInput[]) {
-    await Promise.all(
-      faces.map(async (f) => {
-        const data = await this.loadBytes(f.src);
-        this.fontBytes.push({ family: f.family, data, weight: f.weight, style: f.style });
-        await this.renderer.registerFont({ name: f.family, data, weight: f.weight, style: f.style } as any);
-      }),
-    );
+    // Read in parallel, register in the brand's declared order: text with no font-family falls
+    // back through registered fonts in registration order, so completion order made output vary.
+    const loaded = await Promise.all(faces.map((f) => this.loadBytes(f.src)));
+    for (const [i, f] of faces.entries()) {
+      const data = loaded[i]!;
+      this.fontBytes.push({ family: f.family, data, weight: f.weight, style: f.style });
+      await this.renderer.registerFont({ name: f.family, data, weight: f.weight, style: f.style } as any);
+    }
   }
 
   async loadBytes(src: string): Promise<Uint8Array> {

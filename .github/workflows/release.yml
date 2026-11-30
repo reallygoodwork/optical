@@ -1,7 +1,16 @@
-# GitHub is the source of truth: there is no npm publish. Every push to main (or next/beta for
-# prereleases) runs the full CI, then semantic-release reads the conventional commits since the
-# last tag, picks the next version, tags the commit and writes a GitHub release with a prebuilt
+# Every push to main (or next/beta for prereleases) runs the full CI, builds the native engine for
+# each platform, then semantic-release reads the conventional commits since the last tag, picks
+# the next version, tags the commit, publishes to npm and writes a GitHub release with the
 # tarball attached. Pushes with only docs/test/chore/ci commits run the tests and release nothing.
+#
+# npm: @reallygoodwork/optical plus one optional package per platform with the prebuilt engine
+# (built without x264, so no GPL code: OpenH264 encodes H.264). Releases are STAGED
+# (`npm stage publish`): uploaded with provenance but not installable until a maintainer approves
+# them with 2FA (`node scripts/npm/approve.mjs <version>`, engines first). Auth: npm trusted
+# publishing limited to staging (`--allow-stage-publish`). Before that's configured, the
+# NPM_TOKEN secret (a granular token WITHOUT 2FA bypass) stages the first release, which also
+# creates the packages; see README › Releasing.
+
 name: Release
 
 on:
@@ -25,14 +34,15 @@ jobs:
       pull-requests: write
 
   release:
-    name: Tag and release on GitHub
-    needs: ci
+    name: Release (GitHub + npm)
+    needs: ci # ci builds the engines (engines.yml) and checks the packages; their artifacts are in this run
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write # tags, GitHub releases and their assets
       issues: write # release notes link issues
       pull-requests: write
+      id-token: write # npm trusted publishing + provenance
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,7 +52,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+          registry-url: https://registry.npmjs.org
+      # npm stage (staged publishing) needs npm ≥ 11.21
+      - run: npm install -g npm@^11.21
       - run: npm ci
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: engine-*
+          path: engine-artifacts
       # semantic-release always makes its first release 1.0.0. Optical starts at 0.x, so when the
       # repo has no version tag yet this step cuts v0.1.0 itself (tag on HEAD, release, tarball) and
       # semantic-release takes over from there. GitHub won't let the workflow token tag an older
@@ -65,4 +82,7 @@ jobs:
         if: steps.first.outputs.done != 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUIRE_ALL_ENGINES: "1"
+          # Only until trusted publishing is configured (see the top of this file).
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npx semantic-release
