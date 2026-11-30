@@ -7,6 +7,10 @@
  *   node scripts/npm/release.mjs prepare <version>          # stage npm/<target>/ and set versions
  *   node scripts/npm/release.mjs publish <version> [dist-tag]
  *
+ * publish STAGES the packages (`npm stage publish`): they're uploaded but not installable until a
+ * maintainer approves each with 2FA (scripts/npm/approve.mjs). NPM_PUBLISH_MODE=direct publishes
+ * immediately instead.
+ *
  * Engines are read from engine-artifacts/engine-<target>/{optical-engine.node,THIRD_PARTY_LICENSES.md}.
  * REQUIRE_ALL_ENGINES=1 (set in CI) fails when a target is missing. Publishing uses npm trusted
  * publishing (OIDC) in GitHub Actions; NODE_AUTH_TOKEN works too (first publish).
@@ -62,6 +66,7 @@ if (cmd === "prepare") {
   writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
   console.log(`prepared ${version}: ${present.map((t) => t.name).join(", ") || "no engines"}`);
 } else if (cmd === "publish") {
+  const stage = process.env.NPM_PUBLISH_MODE !== "direct";
   const provenance = process.env.GITHUB_ACTIONS === "true" ? ["--provenance"] : [];
   const published = (name) => {
     try {
@@ -73,11 +78,22 @@ if (cmd === "prepare") {
   };
   const publish = (dir, name) => {
     if (published(name)) return console.log(`${name}@${version} already published, skipping`);
-    execFileSync("npm", ["publish", dir, "--access", "public", "--tag", tag, ...provenance], { stdio: "inherit" });
+    const args = [...(stage ? ["stage", "publish"] : ["publish"]), "--access", "public", "--tag", tag, ...provenance];
+    try {
+      execFileSync("npm", args, { cwd: dir, stdio: ["ignore", "inherit", "pipe"] });
+      console.log(`${stage ? "staged" : "published"} ${name}@${version}`);
+    } catch (e) {
+      const err = String(e.stderr ?? e.message);
+      // a rerun after a successful stage: the version is already waiting for approval
+      if (stage && /already (exists|staged)|cannot (publish|stage).*(exist|staged)|EPUBLISHCONFLICT|E409/i.test(err)) return console.log(`${name}@${version} already staged, skipping`);
+      process.stderr.write(err);
+      throw e;
+    }
   };
   // Engines first: the main package's optional dependencies must resolve the moment it's live.
   for (const t of targets) if (existsSync(join(staged(t), "package.json"))) publish(staged(t), pkgName(t));
   publish(".", root.name);
+  if (stage) console.log(`\nStaged ${version}. Approve with 2FA: node scripts/npm/approve.mjs ${version}  (or on npmjs.com)`);
 } else {
   throw new Error(`unknown command ${cmd}`);
 }

@@ -444,9 +444,17 @@ npm run bench:check       # fail if native falls below bench/thresholds.json
 
 ## Releasing
 
-Every push to `main` runs CI, which also builds the native engine for each platform and checks the npm packages. Then [semantic-release](https://semantic-release.gitbook.io) reads the commit messages since the last tag and picks the next [semantic version](https://semver.org). It tags the commit, **publishes to npm**, and writes a GitHub release with notes and the tarball.
+Every push to `main` runs CI, which also builds the native engine for each platform and checks the npm packages. Then [semantic-release](https://semantic-release.gitbook.io) reads the commit messages since the last tag and picks the next [semantic version](https://semver.org). It tags the commit, **stages the release on npm**, and writes a GitHub release with notes and the tarball.
 
-npm gets `@reallygoodwork/optical` plus one optional package per platform holding the prebuilt engine: `@reallygoodwork/optical-engine-{linux-x64-gnu,linux-arm64-gnu,darwin-arm64,darwin-x64}`. Each engine package carries `THIRD_PARTY_LICENSES.md`. Publishing uses [npm trusted publishing](https://docs.npmjs.com/trusted-publishers), so no npm token is stored and every package gets signed provenance.
+npm gets `@reallygoodwork/optical` plus one optional package per platform holding the prebuilt engine: `@reallygoodwork/optical-engine-{linux-x64-gnu,linux-arm64-gnu,darwin-arm64,darwin-x64}`. Each engine package carries `THIRD_PARTY_LICENSES.md`.
+
+Releases are [staged](https://docs.npmjs.com/cli/commands/npm-stage): CI uploads them with signed provenance, but nobody can install them until a maintainer approves them with 2FA. To approve a release (npm ≥ 11.21, logged in as a maintainer):
+
+```bash
+node scripts/npm/approve.mjs 0.2.0 --dry-run   # list what's staged
+node scripts/npm/approve.mjs 0.2.0             # approve: engines first, then the main package
+node scripts/npm/approve.mjs 0.2.0 --reject    # or reject them all
+```
 
 The commit type decides the version:
 
@@ -461,10 +469,12 @@ The commit type decides the version:
 - **Prereleases:** push to `next` or `beta` to release `1.2.0-next.1` style versions, marked as prereleases on GitHub.
 - **Dependabot:** runtime dependency bumps are `deps:` (patch release); dev and Actions bumps are `chore:` and `ci:` (no release).
 - **npm setup (once):**
-  1. The `@reallygoodwork` npm org must exist, with your account as an owner.
-  2. npm only lets you set a trusted publisher on a package that already exists. So for the first release, add an npm automation token as the `NPM_TOKEN` repository secret.
-  3. After that release, open each of the five packages on npmjs.com → Settings → Trusted publishing. Add GitHub Actions with repository `reallygoodwork/optical` and workflow `release.yml`.
-  4. Delete the `NPM_TOKEN` secret.
+  1. The `@reallygoodwork` npm org must exist, with 2FA on your account.
+  2. Create a granular access token *without* 2FA bypass (read and write, scoped to `@reallygoodwork`), and add it as the `NPM_TOKEN` repository secret. Staging creates packages that don't exist yet, so this token can stage the first release.
+  3. Approve that release. Then give each package a trusted publisher that may only stage:
+     `npm trust github <package> --file release.yml --repo reallygoodwork/optical --allow-stage-publish`
+     Run it for all five packages.
+  4. Delete the `NPM_TOKEN` secret. On each package's access page, choose "Require two-factor authentication and disallow tokens".
 - **First run:** semantic-release would start at 1.0.0, so when there's no version tag yet the workflow cuts `v0.1.0` itself and semantic-release takes over from the next push.
 - **Installing from a tag:** `npm install github:reallygoodwork/optical#vX.Y.Z` builds the package on install (the `prepare` script). The release tarball is already built. Neither includes a prebuilt engine; that comes from npm.
 

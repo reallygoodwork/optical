@@ -4,10 +4,13 @@
 # tarball attached. Pushes with only docs/test/chore/ci commits run the tests and release nothing.
 #
 # npm: @reallygoodwork/optical plus one optional package per platform with the prebuilt engine
-# (built without x264, so no GPL code: OpenH264 encodes H.264). Publishing uses npm trusted
-# publishing (OIDC, signed provenance, no stored token). Bootstrap: npm only lets you configure a
-# trusted publisher on a package that exists, so the first release needs the NPM_TOKEN secret;
-# configure each package's trusted publisher afterwards and delete the secret.
+# (built without x264, so no GPL code: OpenH264 encodes H.264). Releases are STAGED
+# (`npm stage publish`): uploaded with provenance but not installable until a maintainer approves
+# them with 2FA (`node scripts/npm/approve.mjs <version>`, engines first). Auth: npm trusted
+# publishing limited to staging (`--allow-stage-publish`). Before that's configured, the
+# NPM_TOKEN secret (a granular token WITHOUT 2FA bypass) stages the first release, which also
+# creates the packages; see README › Releasing.
+
 name: Release
 
 on:
@@ -50,8 +53,8 @@ jobs:
           node-version: 22
           cache: npm
           registry-url: https://registry.npmjs.org
-      # trusted publishing needs npm ≥ 11.5.1
-      - run: npm install -g npm@11
+      # npm stage (staged publishing) needs npm ≥ 11.21
+      - run: npm install -g npm@^11.21
       - run: npm ci
       - uses: actions/download-artifact@v7
         with:
@@ -80,6 +83,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REQUIRE_ALL_ENGINES: "1"
-          # Only for the first publish (see the top of this file); OIDC is used once configured.
+          # Only until trusted publishing is configured (see the top of this file).
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npx semantic-release
