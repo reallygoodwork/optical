@@ -1,0 +1,65 @@
+# Builds the prebuilt native engine for each npm platform package. Called by ci.yml (every PR, so
+# the packaging is exercised before it matters) and release.yml (the binaries that get published).
+name: Engines
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  # Prebuilt engines. Linux builds run in Debian bullseye (glibc 2.31) so the binaries load on
+  # older distros and serverless images too; macOS builds both architectures on Apple silicon.
+  build:
+    name: Engine (${{ matrix.target }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { target: linux-x64-gnu, runner: ubuntu-latest, container: "node:22-bullseye", rust: x86_64-unknown-linux-gnu, lib: liboptical_engine.so, run: true }
+          - { target: linux-arm64-gnu, runner: ubuntu-24.04-arm, container: "node:22-bullseye", rust: aarch64-unknown-linux-gnu, lib: liboptical_engine.so, run: true }
+          - { target: darwin-arm64, runner: macos-14, rust: aarch64-apple-darwin, lib: liboptical_engine.dylib, run: true }
+          - { target: darwin-x64, runner: macos-14, rust: x86_64-apple-darwin, lib: liboptical_engine.dylib, run: false }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust
+        shell: bash
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add ${{ matrix.rust }}
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            engine/target
+          key: engine-${{ matrix.target }}-${{ hashFiles('engine/Cargo.lock') }}
+      - name: Build (OpenH264 only, no x264)
+        shell: bash
+        run: cargo build --release --locked --no-default-features --target ${{ matrix.rust }} --manifest-path engine/Cargo.toml
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p out
+          cp engine/target/${{ matrix.rust }}/release/${{ matrix.lib }} out/optical-engine.node
+          node scripts/npm/notices.mjs out/THIRD_PARTY_LICENSES.md --target ${{ matrix.rust }}
+          ls -la out
+      - name: Smoke test
+        if: matrix.run
+        shell: bash
+        run: node -e "const m=require('./out/optical-engine.node'); const e=new m.Engine(); const enc=e.encoders(); console.log(enc); if (enc.join() !== 'openh264') process.exit(1)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: engine-${{ matrix.target }}
+          path: out/
+          retention-days: 7
+

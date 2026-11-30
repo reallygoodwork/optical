@@ -11,9 +11,17 @@ const clip = await studio.render(scene, { format: "mp4" });
 
 The CLI and MCP server use it automatically once it is built. Set `OPTICAL_ENGINE=legacy` to force the old path.
 
+## Install
+
+`npm install @reallygoodwork/optical` also installs a prebuilt engine for:
+- Linux x64 and arm64 (glibc 2.31+: Debian 11, Ubuntu 20.04, Amazon Linux 2023 and newer)
+- macOS on Apple silicon and Intel
+
+These builds have no x264 (OpenH264 only, no GPL code). Each ships `THIRD_PARTY_LICENSES.md`. `engineSource()` tells you where the engine was loaded from.
+
 ## Build
 
-The engine needs Rust (1.91+). There are two flavours:
+To build it yourself (other platforms, musl/Alpine, or x264's smaller files), you need Rust 1.91+. A local build in `engine/optical-engine.node` takes precedence over the prebuilt package. There are two flavours:
 
 ```bash
 # Default: x264 (best compression) with OpenH264 as the fallback.

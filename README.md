@@ -22,19 +22,11 @@ Turn one JSON **scene** into on-brand **PNG, JPEG, WebP, GIF, APNG, animated Web
 
 Requirements: Node 20+, and for video on a server, `ffmpeg` on your `PATH` (or set `OPTICAL_FFMPEG`).
 
-Optical lives on GitHub, not npm. Install a release by its tag:
-
 ```bash
-npm install github:reallygoodwork/optical#v0.1.0
+npm install @reallygoodwork/optical
 ```
 
-Or use the prebuilt tarball attached to each [release](https://github.com/reallygoodwork/optical/releases), which skips the build step:
-
-```bash
-npm install https://github.com/reallygoodwork/optical/releases/download/v0.1.0/optical-0.1.0.tgz
-```
-
-Either way, you import it as `@reallygoodwork/optical`.
+On Linux (x64/arm64, glibc) and macOS (Apple silicon and Intel), npm also installs a prebuilt native engine for your platform, so the fast path works with no Rust toolchain. Elsewhere, Optical uses the Node engine. You can also install a GitHub release by its tag (`npm install github:reallygoodwork/optical#vX.Y.Z`) or its tarball.
 
 The examples below use the brand in [`examples/brand`](examples/brand). To run them, clone this repo, then `npm install && npm run build`.
 
@@ -231,7 +223,7 @@ import { createNativeStudio, loadBrand } from "@reallygoodwork/optical/native";
 const studio = createNativeStudio({ brand: await loadBrand("brand.json") });   // npm run build:engine first
 ```
 
-Build it with `npm run build:engine` (needs Rust and `libx264-dev`), or `npm run build:engine:permissive` for an OpenH264-only build with no GPL code. When x264 isn't built in or installed, the engine encodes with OpenH264 automatically. The CLI and MCP server use it automatically when it's built. [docs/native-engine.md](docs/native-engine.md) covers the design, tuning knobs, benchmarks (`npm run bench`) and the parity tests (`npm run test:native`).
+npm installs a prebuilt engine for Linux (x64/arm64, glibc) and macOS (arm64/x64). It is built without x264, so it contains no GPL code, and it encodes H.264 with OpenH264. Elsewhere, or to get x264's smaller files, build it yourself: `npm run build:engine` (needs Rust and `libx264-dev`) or `npm run build:engine:permissive` (Rust only). When x264 isn't built in or installed, the engine encodes with OpenH264 automatically. The CLI and MCP server use it automatically when it's built. [docs/native-engine.md](docs/native-engine.md) covers the design, tuning knobs, benchmarks (`npm run bench`) and the parity tests (`npm run test:native`).
 
 ### On the user's device: `@reallygoodwork/optical/browser`
 
@@ -452,7 +444,9 @@ npm run bench:check       # fail if native falls below bench/thresholds.json
 
 ## Releasing
 
-GitHub is the source of truth. There's no npm package. Every push to `main` runs CI, then [semantic-release](https://semantic-release.gitbook.io) reads the commit messages since the last tag, picks the next [semantic version](https://semver.org), tags the commit and writes a GitHub release with notes and a prebuilt tarball.
+Every push to `main` runs CI, which also builds the native engine for each platform and checks the npm packages. Then [semantic-release](https://semantic-release.gitbook.io) reads the commit messages since the last tag and picks the next [semantic version](https://semver.org). It tags the commit, **publishes to npm**, and writes a GitHub release with notes and the tarball.
+
+npm gets `@reallygoodwork/optical` plus one optional package per platform holding the prebuilt engine: `@reallygoodwork/optical-engine-{linux-x64-gnu,linux-arm64-gnu,darwin-arm64,darwin-x64}`. Each engine package carries `THIRD_PARTY_LICENSES.md`. Publishing uses [npm trusted publishing](https://docs.npmjs.com/trusted-publishers), so no npm token is stored and every package gets signed provenance.
 
 The commit type decides the version:
 
@@ -466,9 +460,13 @@ The commit type decides the version:
 - **Pull requests:** squash-merge them. The PR title becomes the commit message, and the **PR title** check keeps it in this form.
 - **Prereleases:** push to `next` or `beta` to release `1.2.0-next.1` style versions, marked as prereleases on GitHub.
 - **Dependabot:** runtime dependency bumps are `deps:` (patch release); dev and Actions bumps are `chore:` and `ci:` (no release).
-- **No secrets:** the workflow only uses the repo's built-in `GITHUB_TOKEN`.
+- **npm setup (once):**
+  1. The `@reallygoodwork` npm org must exist, with your account as an owner.
+  2. npm only lets you set a trusted publisher on a package that already exists. So for the first release, add an npm automation token as the `NPM_TOKEN` repository secret.
+  3. After that release, open each of the five packages on npmjs.com → Settings → Trusted publishing. Add GitHub Actions with repository `reallygoodwork/optical` and workflow `release.yml`.
+  4. Delete the `NPM_TOKEN` secret.
 - **First run:** semantic-release would start at 1.0.0, so when there's no version tag yet the workflow cuts `v0.1.0` itself and semantic-release takes over from the next push.
-- **Installing from a tag:** `npm install github:reallygoodwork/optical#vX.Y.Z` builds the package on install (the `prepare` script). The release tarball is already built.
+- **Installing from a tag:** `npm install github:reallygoodwork/optical#vX.Y.Z` builds the package on install (the `prepare` script). The release tarball is already built. Neither includes a prebuilt engine; that comes from npm.
 
 ## Limits
 
