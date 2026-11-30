@@ -10,7 +10,8 @@ permissions:
 
 jobs:
   # Prebuilt engines. Linux builds run in Debian bullseye (glibc 2.31) so the binaries load on
-  # older distros and serverless images too; macOS builds both architectures on Apple silicon.
+  # older distros and serverless images too; macOS builds both architectures on
+  # Apple silicon (macos-latest), targeting macOS 11+.
   build:
     name: Engine (${{ matrix.target }})
     strategy:
@@ -19,8 +20,8 @@ jobs:
         include:
           - { target: linux-x64-gnu, runner: ubuntu-latest, container: "node:22-bullseye", rust: x86_64-unknown-linux-gnu, lib: liboptical_engine.so, run: true }
           - { target: linux-arm64-gnu, runner: ubuntu-24.04-arm, container: "node:22-bullseye", rust: aarch64-unknown-linux-gnu, lib: liboptical_engine.so, run: true }
-          - { target: darwin-arm64, runner: macos-14, rust: aarch64-apple-darwin, lib: liboptical_engine.dylib, run: true }
-          - { target: darwin-x64, runner: macos-14, rust: x86_64-apple-darwin, lib: liboptical_engine.dylib, run: false }
+          - { target: darwin-arm64, runner: macos-latest, rust: aarch64-apple-darwin, lib: liboptical_engine.dylib, run: true }
+          - { target: darwin-x64, runner: macos-latest, rust: x86_64-apple-darwin, lib: liboptical_engine.dylib, run: false }
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     timeout-minutes: 30
@@ -45,6 +46,8 @@ jobs:
           key: engine-${{ matrix.target }}-${{ hashFiles('engine/Cargo.lock') }}
       - name: Build (OpenH264 only, no x264)
         shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: cargo build --release --locked --no-default-features --target ${{ matrix.rust }} --manifest-path engine/Cargo.toml
       - name: Package
         shell: bash
