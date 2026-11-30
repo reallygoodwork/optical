@@ -245,3 +245,17 @@ function execSsim(a: string, b: string) {
   const r = spawnSync("ffmpeg", ["-i", b, "-i", a, "-lavfi", "ssim", "-f", "null", "-"], { encoding: "utf8" });
   return Number(/All:([\d.]+)/.exec(r.stderr)?.[1] ?? 0);
 }
+
+test("fonts register in declared order even when they finish loading out of order", async () => {
+  // Text with no font-family falls back through fonts in registration order. Registering in load
+  // completion order made the same contact sheet render differently between processes.
+  const { NodeBackend } = await import("../src/node/index.js");
+  const b = new NodeBackend();
+  const order: string[] = [];
+  (b as any).renderer = { registerFont: async (f: { name: string; weight?: number }) => void order.push(`${f.name}/${f.weight}`) };
+  const faces = [{ family: "A", src: "a", weight: 400 }, { family: "B", src: "b", weight: 700 }, { family: "C", src: "c", weight: 400 }];
+  // later faces finish loading first
+  (b as any).loadBytes = (src: string) => new Promise((r) => setTimeout(() => r(new Uint8Array([src.charCodeAt(0)])), { a: 30, b: 15, c: 1 }[src]));
+  await b.registerFonts(faces);
+  assert.deepEqual(order, ["A/400", "B/700", "C/400"]);
+});
