@@ -49,7 +49,7 @@ jobs:
           cache: npm
       - name: Install ffmpeg + libx264 headers
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg libx264-dev
-      - uses: actions/cache@v5
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
