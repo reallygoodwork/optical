@@ -104,3 +104,9 @@ test("contrast checks text against the ground showing when it starts", async () 
   const r = await validate(scene, brand);
   assert.deepEqual(r.warnings.map((w) => w.path), ["[3](bad)"].map((p) => `layers${p}`));
 });
+
+test("validate does not flag $tokens inside text copy", async () => {
+  const { validate } = await import("../src/core/validate.js");
+  const r = await validate({ size: "square", layers: [{ id: "copy", type: "text", text: "Costs $39 — $colors.nope is literal" }] }, brand);
+  assert.equal(r.ok, true, JSON.stringify(r.errors));
+});

@@ -1,5 +1,5 @@
 import type { Brand, Layer } from "./schema.js";
-import { defaultMargin, padBox, textProps, toPx, type PreparedLayer, type PreparedScene } from "./prepare.js";
+import { defaultMargin, textProps, toPx, type PreparedLayer, type PreparedScene } from "./prepare.js";
 import { poseAt, type Pose } from "./motion.js";
 
 /** Minimal Takumi node shapes (kept local so core has no runtime dependency on Takumi). */
@@ -95,14 +95,14 @@ function layerNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: Frame
   const inTime = visible(pl, t, ps);
   if (!inTime && top) return null;
   // Stills (no duration) always show the settled pose: entrances finished, no exits.
-  const pose = poseAt(l, pl.start, pl.end, ps.duration > 0 ? t : 1e6, brand, Math.min(W, H));
+  const pose = poseAt(l, pl.start, pl.end, ps.duration > 0 ? t : 1e6, brand, Math.min(W, H), pl.motion);
   if (!inTime) pose.opacity = 0;
 
   const box = boxStyle(l, W, H, brand, top);
   const inner = contentNode(pl, ps, t, media, pose, tag);
   const look: Record<string, unknown> = {
     ...paint(l.background),
-    ...(l.radius !== undefined ? { borderRadius: typeof l.radius === "number" ? l.radius : l.radius, overflow: "hidden" } : {}),
+    ...(l.radius !== undefined ? { borderRadius: l.radius, overflow: "hidden" } : {}),
     ...(l.padding !== undefined ? { padding: Array.isArray(l.padding) ? l.padding.map((p) => `${p}px`).join(" ") : l.padding } : {}),
     ...(l.shadow ? { boxShadow: l.shadow } : {}),
     ...transformCss(pose),
@@ -126,7 +126,7 @@ function boxStyle(l: Layer, W: number, H: number, brand: Brand, top: boolean) {
     const m = l.margin ?? defaultMargin(brand, W, H);
     return {
       outer: { position: "absolute", left: 0, top: 0, width: W, height: H, display: "flex", flexDirection: "column", padding: m, ...positionFlex(l.position) },
-      inner: { ...size, maxWidth: "100%", maxHeight: "100%", flexShrink: 0, ...(w === undefined && l.type !== "text" ? {} : {}) },
+      inner: { ...size, maxWidth: "100%", maxHeight: "100%", flexShrink: 0 },
     };
   }
   if (l.x !== undefined || l.y !== undefined || w !== undefined || h !== undefined) {
@@ -147,7 +147,7 @@ function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: Fra
   const { brand, scene } = ps;
   switch (l.type) {
     case "text": {
-      const tp = textProps(l, brand, scene);
+      const tp = pl.textProps ?? textProps(l, brand, scene);
       const fitMode = l.fit ?? (l.height !== undefined ? "box" : "none");
       let text = l.uppercase ?? tp.uppercase ? l.text.toUpperCase() : l.text;
       if (pose.chars < 1) text = text.slice(0, Math.round(text.length * pose.chars));
@@ -244,4 +244,21 @@ export function measureNode(spec: { text: string; font?: string; weight?: number
   };
 }
 
-export { padBox };
+const pxIds = new WeakMap<object, number>();
+let nextPxId = 0;
+
+/**
+ * Cheap identity of a compiled frame for deduplication.
+ * Pixel buffers (video/source frames) are identified by object identity, not content.
+ */
+export function frameSignature(node: TNode, timeMs: number): string {
+  const json = JSON.stringify(node, (_k, v) => {
+    if (v && typeof v === "object" && v.data instanceof Uint8Array && typeof v.width === "number") {
+      let id = pxIds.get(v);
+      if (id === undefined) pxIds.set(v, (id = ++nextPxId));
+      return `#px${id}`;
+    }
+    return v;
+  });
+  return timeMs ? `${timeMs}|${json}` : json;
+}

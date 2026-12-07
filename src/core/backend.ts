@@ -86,6 +86,12 @@ export interface VideoEncodeOptions {
   audio: AudioClip[];
   /** composite this video under the frames (only when `supportsBaseVideo`) */
   base?: BaseVideo;
+  /** Hold the last piped frame until `duration` (only when `supportsStaticTail`). */
+  staticTail?: boolean;
+  /** Low-res draft encode hint (allows faster encoder presets). */
+  draft?: boolean;
+  /** Partial chunk encode hint (skips final-file passes like +faststart). */
+  partial?: boolean;
   signal?: AbortSignal;
 }
 
@@ -130,6 +136,8 @@ export interface Backend {
   typst?(source: string, opts: { inputs?: Record<string, string>; fontFiles?: Uint8Array[] }): Promise<Uint8Array>;
   /** Encoder can composite a background video itself (VideoEncodeOptions.base). */
   readonly supportsBaseVideo?: boolean;
+  /** Encoder can hold the last piped frame until `duration` (VideoEncodeOptions.staticTail). */
+  readonly supportsStaticTail?: boolean;
   /** Can this backend encode this video format right now? */
   canEncode?(format: VideoFormat): Promise<boolean>;
 }

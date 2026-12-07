@@ -1,15 +1,29 @@
-import type { Backend, BaseVideo, ImageBytes, VideoReader } from "./backend.js";
-import { compileFrame, measureNode, type LayerTagger, type RgbaImage, type TNode } from "./compile.js";
+import type { Backend, ImageBytes } from "./backend.js";
+import { compileFrame, frameSignature, measureNode, type LayerTagger, type RgbaImage, type TNode } from "./compile.js";
 import { buildLayoutReport, type LayoutReport } from "./layout.js";
 import { hashValue } from "./hash.js";
 import { settleTime } from "./motion.js";
-import { allLayers, parseBrand, prepare, type PreparedLayer, type PreparedScene } from "./prepare.js";
+import { allLayers, parseBrand, prepare, type PreparedScene } from "./prepare.js";
 import { FORMATS, type Brand, type BrandInput, type Format, type Scene } from "./schema.js";
 import { resolveSize, type SizeInput } from "./sizes.js";
 import { BUILTIN_TEMPLATES, describeTemplate, type Template } from "./templates.js";
 import { validate, type ValidationReport } from "./validate.js";
 import { audioPlanFor } from "./audio.js";
 import { toRgba, type SourceDefinition, type FrameSource } from "./sources.js";
+import {
+  baseVideoPlan,
+  computeStaticAfter,
+  cropRgba,
+  decodeSize,
+  even,
+  hasMotion,
+  hasTimeCss,
+  openVideoReaders,
+  overlayScene,
+  px,
+  renderFramesPipelined,
+  videoLocalTime,
+} from "./video.js";
 
 export const VERSION = "0.1.0";
 
@@ -101,9 +115,11 @@ export class Studio {
   private mem = new Map<string, { data: Uint8Array; meta: any }>();
   private memBytes = 0;
   private readonly memLimit: number;
+  private readonly brandHash: string;
 
   constructor(readonly backend: Backend, private readonly opts: StudioOptions) {
     this.brand = parseBrand(opts.brand);
+    this.brandHash = hashValue(this.brand);
     this.memLimit = (opts.memoryCacheMB ?? 256) * 1024 * 1024;
     for (const t of [...(opts.builtinTemplates === false ? [] : BUILTIN_TEMPLATES), ...(opts.templates ?? [])]) this.templates.set(t.name, t);
   }
@@ -141,7 +157,7 @@ export class Studio {
     const format: Format = options.format ?? "png";
     if (!FORMATS.includes(format)) throw new Error(`Unknown format "${format}". Use one of ${FORMATS.join(", ")}`);
     const scene = this.scene(input, options.size);
-    const cacheKey = hashValue({ v: VERSION, scene, brand: hashValue(this.brand), format, at: options.at, scale: options.scale, quality: options.quality, fps: options.fps, frames: options.frames });
+    const cacheKey = hashValue({ v: VERSION, scene, brand: this.brandHash, format, at: options.at, scale: options.scale, quality: options.quality, fps: options.fps, frames: options.frames });
 
     if (!options.fresh) {
       const hit = await this.cacheGet(cacheKey);
@@ -247,10 +263,20 @@ export class Studio {
     } finally {
       await stopSources();
     }
+    const timeCss = hasTimeCss(ps.css);
+    const shotBySig = new Map<string, Promise<RgbaImage>>();
     const shots = await Promise.all(
-      nodes.map(async (node, i) => {
-        const raw = await this.backend.render(node, { width: ps.width, height: ps.height, format: "raw", dpr: scale, images, css: ps.css, timeMs: Math.round(times[i]! * 1000) });
-        return { width: tw, height: th, data: raw } satisfies RgbaImage;
+      nodes.map((node, i) => {
+        const timeMs = Math.round(times[i]! * 1000);
+        const sig = frameSignature(node, timeCss ? timeMs : 0);
+        let p = shotBySig.get(sig);
+        if (!p) {
+          p = this.backend
+            .render(node, { width: ps.width, height: ps.height, format: "raw", dpr: scale, images, css: ps.css, timeMs })
+            .then((raw) => ({ width: tw, height: th, data: raw }) satisfies RgbaImage);
+          shotBySig.set(sig, p);
+        }
+        return p;
       }),
     );
     const cols = Math.min(count, opts.columns ?? Math.ceil(Math.sqrt(count)));
@@ -279,14 +305,20 @@ export class Studio {
     await this.ensureFonts();
     const prepared = await Promise.all(pages.map((p) => this.prepare(this.scene(p, opts.size), { defaultDuration: 0 })));
     const imgs = (await Promise.all(prepared.map((ps) => this.loadImages(ps)))).flat();
-    const nodes: TNode[] = [];
-    for (const ps of prepared) {
-      const stop = await this.startSources(ps, 1);
-      try {
-        nodes.push(await this.frameAt(ps, this.heroTime(ps), 1));
-      } finally {
-        await stop();
+    const hasSources = prepared.some((ps) => ps.sources.length > 0);
+    let nodes: TNode[];
+    if (hasSources) {
+      nodes = [];
+      for (const ps of prepared) {
+        const stop = await this.startSources(ps, 1);
+        try {
+          nodes.push(await this.frameAt(ps, this.heroTime(ps), 1));
+        } finally {
+          await stop();
+        }
       }
+    } else {
+      nodes = await Promise.all(prepared.map((ps) => this.frameAt(ps, this.heroTime(ps), 1)));
     }
     const { width, height } = prepared[0]!;
     const data = await this.backend.pdf(nodes, { width, height, images: dedupe(imgs), css: [...new Set(prepared.flatMap((p) => p.css))], title: opts.title ?? this.brand.name });
@@ -297,11 +329,16 @@ export class Studio {
   async typst(source: string, inputs: Record<string, string | number> = {}): Promise<RenderResult> {
     if (!this.backend.typst) throw new Error("Typst is only available on the server backend.");
     const t0 = now();
+    const key = hashValue({ v: VERSION, brand: this.brandHash, typst: source, inputs });
+    const hit = await this.cacheGet(key);
+    if (hit) return { ...hit.meta, data: hit.data, scene: { layers: [] }, cached: true, ms: now() - t0, key };
+    await this.ensureFonts();
     const brandInputs: Record<string, string> = { brand: JSON.stringify({ name: this.brand.name, colors: this.brand.colors, fonts: this.brand.fonts }) };
     for (const [k, v] of Object.entries(inputs)) brandInputs[k] = typeof v === "string" ? v : JSON.stringify(v);
-    const fontFiles = await Promise.all(this.brand.fontFaces.map((f) => this.backend.loadBytes(f.src)));
-    const data = await this.backend.typst(source, { inputs: brandInputs, fontFiles });
-    return { data, format: "pdf", mime: "application/pdf", ext: "pdf", width: 0, height: 0, duration: 0, frames: 1, key: hashValue({ source, inputs }), ms: now() - t0, cached: false, engine: this.backend.name, scene: { layers: [] } };
+    const data = await this.backend.typst(source, { inputs: brandInputs });
+    const meta = { format: "pdf" as const, mime: "application/pdf", ext: "pdf", width: 0, height: 0, duration: 0, frames: 1, key, engine: this.backend.name };
+    await this.cacheSet(key, { data, meta });
+    return { ...meta, data, cached: false, ms: now() - t0, scene: { layers: [] } };
   }
 
   /** Check a scene before rendering: schema, tokens, timing, media, contrast. */
@@ -338,16 +375,21 @@ export class Studio {
     return prepare(s, this.brand, {
       probe: (src) => this.backend.probe(src),
       measureText: (spec) => this.backend.measure(measureNode(spec)),
-    }, { strictTokens: this.opts.strictTokens, defaultDuration: o.defaultDuration });
+    }, { strictTokens: this.opts.strictTokens, defaultDuration: o.defaultDuration, brandHash: this.brandHash });
   }
 
   private async loadImages(ps: PreparedScene): Promise<ImageBytes[]> {
+    if (ps.images.size === 0) return [];
     return Promise.all(
       [...ps.images].map(async (src) => {
         let p = this.images.get(src);
-        if (!p) {
+        if (p) {
+          this.images.delete(src);
+          this.images.set(src, p);
+        } else {
           p = this.backend.loadBytes(src);
           this.images.set(src, p);
+          if (this.images.size > 256) this.images.delete(this.images.keys().next().value!);
           p.catch(() => this.images.delete(src));
         }
         return { src, data: await p };
@@ -415,97 +457,35 @@ export class Studio {
     return [Math.max(0, from), Math.min(ps.frames, to)];
   }
 
-  /** Sequential video readers for every video layer, positioned at frame `from`. */
-  private async openReaders(ps: PreparedScene, scale: number, from: number) {
-    const readers = new Map<string, { reader: VideoReader | null; consumed: number; last: RgbaImage | null; pl: PreparedLayer; opening?: Promise<void> }>();
-    for (const pl of ps.videos) readers.set(pl.id, { reader: null, consumed: 0, last: null, pl });
-    const fetch = async (id: string, frameIndex: number): Promise<RgbaImage | null> => {
-      const r = readers.get(id)!;
-      const l = r.pl.layer as Extract<typeof r.pl.layer, { type: "video" }>;
-      const t = frameIndex / ps.fps;
-      if (t < r.pl.start || t >= r.pl.end) return null;
-      const localIndex = Math.floor((t - r.pl.start) * ps.fps + 1e-6);
-      if (!r.reader) {
-        const startLocal = Math.max(0, localIndex);
-        const trimIn = (l.trim?.[0] ?? 0) + (startLocal / ps.fps) * (l.speed ?? 1);
-        const d = decodeSize(r.pl, scale);
-        r.reader = await this.backend.openVideo(l.src, {
-          width: d.w, height: d.h, fit: l.fit ?? "cover", fps: ps.fps,
-          trimIn, trimOut: l.trim?.[1], speed: l.speed ?? 1, loop: !!l.loop,
-        });
-        r.consumed = startLocal;
-      }
-      while (r.consumed <= localIndex) {
-        const f = await r.reader.next();
-        if (f) r.last = f;
-        r.consumed++;
-        if (!f) { r.consumed = Infinity; break; }
-      }
-      return r.last;
-    };
-    return {
-      fetch,
-      close: () => readers.forEach((r) => r.reader?.close()),
-    };
-  }
-
-  private async renderFrames(ps: PreparedScene, scale: number, images: ImageBytes[], o: RenderOptions, onFrame: (data: Uint8Array, i: number) => Promise<void>) {
-    const [from, to] = this.frameRange(ps, o);
-    const readers = await this.openReaders(ps, scale, from);
-    const window = Math.max(1, this.backend.concurrency);
-    const timeCss = hasTimeCss(ps.css);
-    let prevSig: string | null = null;
-    let prevOut: Promise<Uint8Array> | null = null;
-    let rendered = 0;
-    try {
-      for (let i = from; i < to; i += window) {
-        o.signal?.throwIfAborted();
-        const idx = Array.from({ length: Math.min(window, to - i) }, (_, k) => i + k);
-        // video frames must be pulled sequentially
-        const nodes: TNode[] = [];
-        for (const f of idx) {
-          const vf = new Map<string, RgbaImage | null>();
-          for (const pl of ps.videos) vf.set(pl.id, await readers.fetch(pl.id, f));
-          const sf = ps.sources.length ? await this.sourceFrames(ps, f / ps.fps, f, scale) : null;
-          nodes.push(compileFrame(ps, f / ps.fps, { video: (id) => vf.get(id), source: (id) => sf?.get(id) }));
-        }
-        // Frame reuse: identical compiled frames (settled motion, held video) skip Takumi entirely.
-        const sigs = nodes.map((n, k) => frameSignature(n, timeCss ? Math.round((idx[k]! / ps.fps) * 1000) : 0));
-        const out: Promise<Uint8Array>[] = [];
-        nodes.forEach((n, k) => {
-          if (sigs[k] === prevSig && prevOut) return void out.push(prevOut);
-          const j = sigs.indexOf(sigs[k]!);
-          if (j < k) return void out.push(out[j]!);
-          rendered++;
-          out.push(this.backend.render(n, { width: ps.width, height: ps.height, format: "raw", dpr: scale, images, css: ps.css, timeMs: Math.round((idx[k]! / ps.fps) * 1000), signal: o.signal }));
-        });
-        const done = await Promise.all(out);
-        prevSig = sigs[sigs.length - 1]!;
-        prevOut = Promise.resolve(done[done.length - 1]!);
-        for (let k = 0; k < done.length; k++) await onFrame(done[k]!, idx[k]!);
-        o.onProgress?.({ frame: Math.min(to, i + window) - from, frames: to - from });
-      }
-    } finally {
-      readers.close();
-    }
-    this.lastStats = { frames: to - from, rendered };
-    return to - from;
-  }
-
   private async renderVideo(ps: PreparedScene, format: "mp4" | "webm", images: ImageBytes[], scale: number, o: RenderOptions) {
     const w = even(ps.width * scale), h = even(ps.height * scale);
     const [from, to] = this.frameRange(ps, o);
     const partial = from !== 0 || to !== ps.frames;
     const base = this.backend.supportsBaseVideo && this.fastPaths ? baseVideoPlan(ps, from / ps.fps) : null;
+    const framePs = base ? overlayScene(ps, base.pl) : ps;
+    const staticAfter = this.backend.supportsStaticTail && this.fastPaths ? computeStaticAfter(framePs) : null;
+    const stopFrame = staticAfter !== null ? Math.min(to, Math.max(from + 1, Math.ceil(staticAfter * ps.fps) + 1)) : to;
+    const staticTail = stopFrame < to;
     const sink = await this.backend.encodeVideo({
       width: w, height: h, fps: ps.fps, format, quality: o.quality ?? 75, duration: (to - from) / ps.fps,
-      audio: partial ? [] : audioPlanFor(ps), base: base?.video, signal: o.signal,
+      audio: partial ? [] : audioPlanFor(ps), base: base?.video, staticTail, draft: scale <= 0.5, partial, signal: o.signal,
     });
     const srcW = Math.round(ps.width * scale), srcH = Math.round(ps.height * scale);
-    const framePs = base ? overlayScene(ps, base.pl) : ps;
+    const exactSize = srcW === w && srcH === h;
     try {
-      const frames = await this.renderFrames(framePs, scale, images, o, (data) => sink.add(srcW === w && srcH === h ? data : cropRgba(data, srcW, srcH, w, h)));
-      return { data: await sink.finish(), frames };
+      const { rendered } = await renderFramesPipelined(this.backend, framePs, {
+        from,
+        stopFrame,
+        totalTo: to,
+        scale,
+        images,
+        signal: o.signal,
+        onProgress: o.onProgress,
+        sourceFrames: (t, f) => this.sourceFrames(framePs, t, f, scale),
+        onFrame: (data) => sink.add(exactSize ? data : cropRgba(data, srcW, srcH, w, h)),
+      });
+      this.lastStats = { frames: to - from, rendered };
+      return { data: await sink.finish(), frames: to - from };
     } catch (e) {
       sink.abort();
       throw e;
@@ -514,36 +494,41 @@ export class Studio {
 
   private async renderAnimation(ps: PreparedScene, format: Format, images: ImageBytes[], scale: number, o: RenderOptions) {
     const [from, to] = this.frameRange(ps, o);
-    const readers = await this.openReaders(ps, scale, from);
-    const nodes: TNode[] = [];
-    try {
-      for (let f = from; f < to; f++) {
-        const vf = new Map<string, RgbaImage | null>();
-        for (const pl of ps.videos) vf.set(pl.id, await readers.fetch(pl.id, f));
-        const sf = ps.sources.length ? await this.sourceFrames(ps, f / ps.fps, f, scale) : null;
-        nodes.push(compileFrame(ps, f / ps.fps, { video: (id) => vf.get(id), source: (id) => sf?.get(id) }));
-      }
-    } finally {
-      readers.close();
-    }
-    // Merge runs of identical frames into one longer frame: fewer renders, smaller files.
+    const staticAfter = this.fastPaths ? computeStaticAfter(ps) : null;
+    const stopFrame = staticAfter !== null ? Math.min(to, Math.max(from + 1, Math.ceil(staticAfter * ps.fps) + 1)) : to;
+    const readers = ps.videos.length ? openVideoReaders(this.backend, ps, scale) : null;
     const timeCss = hasTimeCss(ps.css);
     const ms = (i: number) => Math.round(((i + 1) * 1000) / ps.fps) - Math.round((i * 1000) / ps.fps);
     const unique: TNode[] = [];
     const durations: number[] = [];
     let prev: string | null = null;
-    nodes.forEach((n, i) => {
-      const sig = frameSignature(n, timeCss ? Math.round(((from + i) / ps.fps) * 1000) : 0);
-      if (sig === prev) durations[durations.length - 1]! += ms(from + i);
-      else {
-        unique.push(n);
-        durations.push(ms(from + i));
-        prev = sig;
+    try {
+      for (let f = from; f < stopFrame; f++) {
+        let vf: Map<string, RgbaImage | null> | null = null;
+        if (ps.videos.length) {
+          vf = new Map();
+          for (const pl of ps.videos) vf.set(pl.id, await readers!.fetch(pl.id, f));
+        }
+        const t = f / ps.fps;
+        const sf = ps.sources.length ? await this.sourceFrames(ps, t, f, scale) : null;
+        const node = compileFrame(ps, t, { video: (id) => vf?.get(id), source: (id) => sf?.get(id) });
+        const sig = frameSignature(node, timeCss ? Math.round(t * 1000) : 0);
+        if (sig === prev) durations[durations.length - 1]! += ms(f);
+        else {
+          unique.push(node);
+          durations.push(ms(f));
+          prev = sig;
+        }
       }
-    });
-    this.lastStats = { frames: nodes.length, rendered: unique.length };
+    } finally {
+      readers?.close();
+    }
+    if (stopFrame < to && durations.length > 0) {
+      durations[durations.length - 1]! += Math.round((to * 1000) / ps.fps) - Math.round((stopFrame * 1000) / ps.fps);
+    }
+    this.lastStats = { frames: to - from, rendered: unique.length };
     const data = await this.backend.renderAnimation(unique, { width: ps.width, height: ps.height, fps: ps.fps, durations, format: format === "webp-animated" ? "webp" : (format as "gif" | "apng"), dpr: scale, quality: o.quality, images, css: ps.css });
-    return { data, frames: nodes.length };
+    return { data, frames: to - from };
   }
 
   private async cacheGet(key: string) {
@@ -579,105 +564,7 @@ export class Studio {
  * helpers
  * -------------------------------------------------------------------------------------------*/
 
-function videoLocalTime(pl: PreparedLayer, t: number): number | null {
-  if (t < pl.start || t >= pl.end) return null;
-  const l = pl.layer as Extract<typeof pl.layer, { type: "video" }>;
-  const speed = l.speed ?? 1;
-  const tin = l.trim?.[0] ?? 0;
-  const tout = Math.min(l.trim?.[1] ?? Infinity, pl.media?.duration ?? Infinity);
-  let local = tin + (t - pl.start) * speed;
-  if (local >= tout) local = l.loop ? tin + ((local - tin) % Math.max(0.001, tout - tin)) : Math.max(tin, tout - 0.04);
-  return local;
-}
-
-function hasMotion(layers: Scene["layers"]): boolean {
-  return layers.some((l) => !!(l.enter || l.exit || l.keyframes?.length || l.type === "video" || l.type === "source" || (l.type === "group" && hasMotion(l.children))));
-}
-
-/**
- * Background-video fast path. Applies when the bottom layer is a full-frame video with nothing
- * the encoder can't reproduce exactly: no geometry, radius, opacity, blur, filters, motion
- * presets, or eased keyframes (linear scale keyframes = Ken Burns are fine).
- */
-function baseVideoPlan(ps: PreparedScene, timeOffset: number): { pl: PreparedLayer; video: BaseVideo } | null {
-  const pl = ps.layers[0];
-  if (!pl || pl.layer.type !== "video") return null;
-  const l = pl.layer;
-  const geometry = l.x ?? l.y ?? l.width ?? l.height ?? l.position;
-  if (geometry !== undefined || l.radius !== undefined || l.opacity !== undefined || l.blur || l.rotate || l.background || l.padding || l.shadow || l.style || l.enter || l.exit) return null;
-  if (l.fit === "contain" || pl.start !== 0 || pl.end < ps.duration) return null;
-  let zoom: [number, number][] | undefined;
-  if (l.keyframes?.length) {
-    const kf = [...l.keyframes].sort((a, b) => a.at - b.at);
-    const onlyScale = kf.every((k) => k.x === undefined && k.y === undefined && k.rotate === undefined && k.opacity === undefined && k.blur === undefined);
-    const linear = kf.slice(1).every((k) => k.ease === "linear");
-    if (!onlyScale || !linear || kf.some((k) => k.scale === undefined || k.scale < 1)) return null;
-    zoom = kf.map((k) => [pl.start + k.at, (l.scale ?? 1) * k.scale!]);
-  } else if (l.scale !== undefined && l.scale !== 1) {
-    if (l.scale < 1) return null;
-    zoom = [[0, l.scale]];
-  }
-  return {
-    pl,
-    video: { src: l.src, trimIn: l.trim?.[0] ?? 0, trimOut: l.trim?.[1], speed: l.speed ?? 1, loop: !!l.loop, fit: l.fit === "fill" ? "fill" : "cover", zoom, timeOffset },
-  };
-}
-
-/** The scene minus its base video, with a transparent root: the overlay the encoder composites. */
-function overlayScene(ps: PreparedScene, base: PreparedLayer): PreparedScene {
-  return { ...ps, layers: ps.layers.filter((l) => l !== base), videos: ps.videos.filter((v) => v !== base), transparent: true };
-}
-
-/** CSS that changes with time (keyframes/animations/transitions) makes every frame unique. */
-function hasTimeCss(css: string[]) {
-  return css.some((c) => /@keyframes|animation|transition/.test(c));
-}
-
-const ids = new WeakMap<object, number>();
-let nextId = 0;
-/**
- * Cheap identity of a compiled frame. Pixel buffers (video/source frames) are identified by
- * object, not content: a held video frame is the same object, a new frame is a new object.
- */
-function frameSignature(node: TNode, timeMs: number): string {
-  const json = JSON.stringify(node, (_k, v) => {
-    if (v && typeof v === "object" && v.data instanceof Uint8Array && typeof v.width === "number") {
-      let id = ids.get(v);
-      if (id === undefined) ids.set(v, (id = ++nextId));
-      return `#px${id}`;
-    }
-    return v;
-  });
-  return timeMs ? `${timeMs}|${json}` : json;
-}
-
-/**
- * Decode size for a video layer: the box size, but never more pixels than the source can give.
- * Takumi upscales while compositing, which is far cheaper than piping oversized frames.
- */
-function decodeSize(pl: PreparedLayer, scale: number) {
-  const tw = pl.box!.w * scale, th = pl.box!.h * scale;
-  const mw = pl.media?.width || tw, mh = pl.media?.height || th;
-  const l = pl.layer as Extract<typeof pl.layer, { type: "video" }>;
-  let k = 1;
-  if ((l.fit ?? "cover") === "cover") {
-    const cw = Math.min(mw, (mh * tw) / th);
-    k = Math.min(1, cw / tw);
-  } else if (l.fit === "contain") {
-    k = Math.min(1, 1 / Math.min(tw / mw, th / mh));
-  }
-  return { w: even(tw * k), h: even(th * k) };
-}
-
-const px = (n: number) => Math.max(2, Math.round(n));
-const even = (n: number) => Math.max(2, Math.floor(Math.round(n) / 2) * 2);
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
-
-function cropRgba(src: Uint8Array, sw: number, sh: number, dw: number, dh: number): Uint8Array {
-  const out = new Uint8Array(dw * dh * 4);
-  for (let y = 0; y < Math.min(sh, dh); y++) out.set(src.subarray(y * sw * 4, y * sw * 4 + Math.min(sw, dw) * 4), y * dw * 4);
-  return out;
-}
 
 function dedupe(imgs: ImageBytes[]) {
   const m = new Map<string, ImageBytes>();

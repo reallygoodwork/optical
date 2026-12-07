@@ -17,6 +17,8 @@ export interface NodeBackendOptions {
   concurrency?: number;
   /** x264 preset. "veryfast" is the sweet spot for speed vs size. */
   x264Preset?: string;
+  /** Hardware H.264 encoder for MP4: "none" (default, deterministic libx264), "auto", "videotoolbox", or "nvenc". */
+  hwaccel?: "none" | "auto" | "videotoolbox" | "nvenc";
   /** Extra font directories for Typst. */
   typstFontPaths?: string[];
   /** Fetch implementation for remote media (default global fetch). */
@@ -26,6 +28,7 @@ export interface NodeBackendOptions {
 export class NodeBackend implements Backend {
   readonly name = "node" as const;
   readonly supportsBaseVideo = true;
+  readonly supportsStaticTail = true;
   readonly concurrency: number;
   readonly renderer = new Renderer();
   private ffmpeg: string;
@@ -34,7 +37,9 @@ export class NodeBackend implements Backend {
   private stills = new Map<string, Promise<RgbaImage | null>>();
   private fontBytes: { family: string; data: Uint8Array; weight?: number; style?: "normal" | "italic" }[] = [];
   private pdfRenderer: Promise<any> | null = null;
+  private pdfFontCount = 0;
   private typstCompiler: any = null;
+  private detectedHwCodec: Promise<"h264_videotoolbox" | "h264_nvenc" | null> | null = null;
 
   constructor(private readonly o: NodeBackendOptions = {}) {
     this.concurrency = o.concurrency ?? Math.min(16, availableParallelism() * 2);
@@ -90,11 +95,11 @@ export class NodeBackend implements Backend {
 
   async render(node: TNode, o: { width: number; height: number; format: "png" | "jpeg" | "webp" | "raw"; quality?: number; dpr?: number; images?: ImageBytes[]; css?: string[]; timeMs?: number; signal?: AbortSignal }) {
     const dpr = o.dpr ?? 1;
-    return this.renderer.render(node as any, { width: Math.round(o.width * dpr), height: Math.round(o.height * dpr), format: o.format, quality: o.quality, devicePixelRatio: dpr, images: o.images, css: o.css, timeMs: o.timeMs } as any);
+    return this.renderer.render(node as any, { width: Math.round(o.width * dpr), height: Math.round(o.height * dpr), format: o.format, quality: o.quality, devicePixelRatio: dpr, images: o.images?.length ? o.images : undefined, css: o.css?.length ? o.css : undefined, timeMs: o.timeMs, signal: o.signal } as any);
   }
 
   renderSvg(node: TNode, o: { width: number; height: number; images?: ImageBytes[]; css?: string[] }) {
-    return this.renderer.renderSvg(node as any, { width: o.width, height: o.height, images: o.images, css: o.css } as any);
+    return this.renderer.renderSvg(node as any, { width: o.width, height: o.height, images: o.images?.length ? o.images : undefined, css: o.css?.length ? o.css : undefined } as any);
   }
 
   async measure(node: TNode) {
@@ -103,7 +108,7 @@ export class NodeBackend implements Backend {
   }
 
   async measureLayout(node: TNode, o: { width: number; height: number; images?: ImageBytes[]; css?: string[] }) {
-    return (await this.renderer.measure(node as any, { width: o.width, height: o.height, images: o.images, css: o.css } as any)) as any;
+    return (await this.renderer.measure(node as any, { width: o.width, height: o.height, images: o.images?.length ? o.images : undefined, css: o.css?.length ? o.css : undefined } as any)) as any;
   }
 
   renderAnimation(frames: TNode[], o: { width: number; height: number; fps: number; durations?: number[]; format: "gif" | "apng" | "webp"; dpr?: number; quality?: number; images?: ImageBytes[]; css?: string[] }) {
@@ -111,25 +116,36 @@ export class NodeBackend implements Backend {
       scenes: frames.map((node, i) => ({ node: node as any, durationMs: o.durations?.[i] ?? Math.round(((i + 1) * 1000) / o.fps) - Math.round((i * 1000) / o.fps) })),
       width: Math.round(o.width * (o.dpr ?? 1)), height: Math.round(o.height * (o.dpr ?? 1)), fps: o.fps, format: o.format, devicePixelRatio: o.dpr ?? 1,
       ...(o.format === "webp" ? { quality: o.quality ?? 80 } : {}),
-      images: o.images,
-      css: o.css,
+      images: o.images?.length ? o.images : undefined,
+      css: o.css?.length ? o.css : undefined,
     });
   }
 
   async pdf(pages: TNode[], o: { width: number; height: number; images?: ImageBytes[]; title?: string; css?: string[] }) {
     this.pdfRenderer ??= (async () => {
       const { PdfRenderer } = await import("takumi-pdf");
-      const r = new PdfRenderer();
-      for (const f of this.fontBytes) await r.registerFont({ name: f.family, data: f.data, weight: f.weight, style: f.style } as any);
-      return r;
+      return new PdfRenderer();
     })();
     const r = await this.pdfRenderer;
+    if (this.pdfFontCount < this.fontBytes.length) {
+      const pending = this.fontBytes.slice(this.pdfFontCount);
+      this.pdfFontCount = this.fontBytes.length;
+      await Promise.all(pending.map((f) => r.registerFont({ name: f.family, data: f.data, weight: f.weight, style: f.style } as any)));
+    }
+    const common = {
+      images: o.images?.length ? o.images : undefined,
+      css: o.css?.length ? o.css : undefined,
+      metadata: o.title ? { title: o.title } : undefined,
+    };
+    if (pages.length === 1) {
+      return r.render(pages[0] as any, { viewport: { width: o.width, height: o.height }, ...common });
+    }
     const doc: TNode = {
       type: "container",
       style: { display: "flex", flexDirection: "column" },
       children: pages.map((p, i) => ({ ...p, style: { ...(p as any).style, ...(i < pages.length - 1 ? { breakAfter: "page" } : {}) } }) as TNode),
     };
-    return r.render(doc as any, { size: { width: o.width, height: o.height }, margin: 0, images: o.images, css: o.css, metadata: o.title ? { title: o.title } : undefined });
+    return r.render(doc as any, { size: { width: o.width, height: o.height }, margin: 0, ...common });
   }
 
   async openVideo(src: string, o: VideoReadOptions): Promise<VideoReader> {
@@ -187,12 +203,28 @@ export class NodeBackend implements Backend {
     const start = sorted[0]!;
     const idx = sorted.map((t) => Math.round((t - start) * info.fps!));
     const sel = [...new Set(idx)].map((n) => `eq(n,${n})`).join("+");
-    const buf = await run(this.ffmpeg, ["-v", "error", "-nostdin", "-ss", String(start), "-i", mediaPath(src), "-an", "-frames:v", String(idx[idx.length - 1]! + 1), "-vf", `select='${sel}',${fitFilter(o.width, o.height, o.fit)}`, "-vsync", "0", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
+    const buf = await run(this.ffmpeg, ["-v", "error", "-nostdin", "-ss", String(start), "-i", mediaPath(src), "-an", "-frames:v", String(idx[idx.length - 1]! + 1), "-vf", `select='${sel}',${fitFilter(o.width, o.height, o.fit)}`, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
     const size = o.width * o.height * 4;
     const frames = Array.from({ length: Math.floor(buf.length / size) }, (_, i) => ({ width: o.width, height: o.height, data: new Uint8Array(buf.buffer, buf.byteOffset + i * size, size) }));
     const uniq = [...new Set(idx)];
     const byTime = new Map(sorted.map((t, i) => [t, frames[uniq.indexOf(idx[i]!)] ?? frames[frames.length - 1] ?? null]));
     return times.map((t) => byTime.get(clamp(t)) ?? null);
+  }
+
+  private async resolveHwCodec(): Promise<"h264_videotoolbox" | "h264_nvenc" | null> {
+    const mode = this.o.hwaccel ?? "none";
+    if (mode === "none") return null;
+    if (mode === "videotoolbox") return "h264_videotoolbox";
+    if (mode === "nvenc") return "h264_nvenc";
+    this.detectedHwCodec ??= run(this.ffmpeg, ["-v", "error", "-hide_banner", "-encoders"])
+      .then((buf) => {
+        const txt = buf.toString();
+        if (process.platform === "darwin" && txt.includes("h264_videotoolbox")) return "h264_videotoolbox" as const;
+        if (txt.includes("h264_nvenc")) return "h264_nvenc" as const;
+        return null;
+      })
+      .catch(() => null);
+    return this.detectedHwCodec;
   }
 
   async encodeVideo(o: VideoEncodeOptions): Promise<VideoSink> {
@@ -203,7 +235,10 @@ export class NodeBackend implements Backend {
     let vmap = "0:v";
     if (o.base) {
       args.push(...baseInputArgs(o.base, o.fps));
-      filters.push(baseFilter(o.base, o.width, o.height, o.fps));
+      filters.push(baseFilter(o.base, o.width, o.height, o.fps, !!o.staticTail));
+      vmap = "[v]";
+    } else if (o.staticTail) {
+      filters.push("[0:v]tpad=stop_mode=clone:stop=-1,format=yuv420p[v]");
       vmap = "[v]";
     }
     const audio = audioArgs(o.audio, o.duration, o.base ? 2 : 1);
@@ -214,7 +249,16 @@ export class NodeBackend implements Backend {
     const q = Math.max(0, Math.min(100, o.quality));
     if (o.format === "mp4") {
       const crf = Math.round(35 - (q / 100) * 20); // q75 -> crf 20
-      args.push("-c:v", "libx264", "-preset", this.o.x264Preset ?? "veryfast", "-crf", String(crf), "-pix_fmt", "yuv420p", "-movflags", "+faststart");
+      const hw = await this.resolveHwCodec();
+      if (hw === "h264_videotoolbox") {
+        args.push("-c:v", "h264_videotoolbox", "-q:v", String(Math.max(25, Math.min(90, q))), "-pix_fmt", "yuv420p");
+      } else if (hw === "h264_nvenc") {
+        args.push("-c:v", "h264_nvenc", "-preset", "p3", "-cq", String(crf), "-pix_fmt", "yuv420p");
+      } else {
+        const preset = this.o.x264Preset ?? (o.draft ? "superfast" : "veryfast");
+        args.push("-c:v", "libx264", "-preset", preset, "-crf", String(crf), "-pix_fmt", "yuv420p");
+      }
+      if (!o.partial) args.push("-movflags", "+faststart");
       if (audio.filter) args.push("-c:a", "aac", "-b:a", "192k");
     } else {
       const crf = Math.round(45 - (q / 100) * 20);
@@ -258,7 +302,8 @@ export class NodeBackend implements Backend {
         throw new Error("Typst needs the optional dependency @myriaddreamin/typst-ts-node-compiler");
       }
       const fontArgs: any[] = [];
-      if (o.fontFiles?.length) fontArgs.push({ fontBlobs: o.fontFiles.map((f) => Buffer.from(f)) });
+      const fonts = o.fontFiles ?? this.fontBytes.map((f) => f.data);
+      if (fonts.length) fontArgs.push({ fontBlobs: fonts.map((f) => Buffer.from(f)) });
       if (this.o.typstFontPaths?.length) fontArgs.push({ fontPaths: this.o.typstFontPaths });
       this.typstCompiler = mod.NodeCompiler.create({ fontArgs });
     }
@@ -360,7 +405,7 @@ function baseInputArgs(b: BaseVideo, fps: number) {
 }
 
 /** [1:v] → speed, fps, cover crop, scale, optional zoom, hold last frame → overlay [0:v] on top → [v] */
-function baseFilter(b: BaseVideo, w: number, h: number, fps: number) {
+function baseFilter(b: BaseVideo, w: number, h: number, fps: number, staticTail: boolean) {
   const f: string[] = [`setpts=(PTS-STARTPTS)/${b.speed}`, `fps=${fps}`];
   if (b.fit === "cover") f.push(`crop='min(iw,ih*${w}/${h})':'min(ih,iw*${h}/${w})'`);
   if (b.zoom?.length && !(b.zoom.length === 1 && b.zoom[0]![1] === 1)) {
@@ -371,7 +416,8 @@ function baseFilter(b: BaseVideo, w: number, h: number, fps: number) {
     f.push(`scale=w='${zw}':h='${zh}':eval=frame:flags=bilinear`, `crop=w=${w}:h=${h}:x='(${zw}-${w})/2':y='(${zh}-${h})/2'`);
   } else f.push(`scale=${w}:${h}:flags=bilinear`);
   f.push("setsar=1", "tpad=stop_mode=clone:stop=-1");
-  return `[1:v]${f.join(",")}[bg];[bg][0:v]overlay=format=auto:shortest=1,format=yuv420p[v]`;
+  const overlay = staticTail ? "overlay=format=yuv420:eof_action=repeat:shortest=0" : "overlay=format=yuv420:shortest=1";
+  return `[1:v]${f.join(",")}[bg];[bg][0:v]${overlay}[v]`;
 }
 
 /** Piecewise-linear zoom as an ffmpeg expression of frame time `t` (scene seconds). */
@@ -409,9 +455,8 @@ function audioArgs(clips: AudioClip[], duration: number, firstIndex = 1) {
     f.push("aformat=sample_rates=48000:channel_layouts=stereo");
     chains.push(`[${idx}:a]${f.join(",")}[a${i}]`);
   });
-  const mix = clips.length > 1 ? `${clips.map((_, i) => `[a${i}]`).join("")}amix=inputs=${clips.length}:normalize=0:duration=longest,` : `[a0]`;
-  const filter = `${chains.join(";")};${mix}${clips.length > 1 ? "" : ""}apad,atrim=0:${duration}[aout]`;
-  return { inputs, filter: clips.length > 1 ? filter : `${chains.join(";")};[a0]apad,atrim=0:${duration}[aout]` };
+  const mix = clips.length > 1 ? `${clips.map((_, i) => `[a${i}]`).join("")}amix=inputs=${clips.length}:normalize=0:duration=longest,` : "[a0]";
+  return { inputs, filter: `${chains.join(";")};${mix}apad,atrim=0:${duration}[aout]` };
 }
 
 function run(cmd: string, args: string[]): Promise<Buffer> {
