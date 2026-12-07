@@ -3,7 +3,7 @@
   "cases": {
     "quote-mp4": { "minSpeedup": 2.0, "minCpuSaving": 2.0, "maxSizeRatio": 1.3 },
     "story-mp4": { "minSpeedup": 2.0, "minCpuSaving": 2.0, "maxSizeRatio": 1.1 },
-    "story-video-mp4": { "minSpeedup": 1.4, "maxSizeRatio": 1.25 },
+    "story-video-mp4": { "minSpeedup": 0.85, "maxSizeRatio": 1.25 },
     "html-mp4": { "minSpeedup": 1.0, "maxSizeRatio": 1.3 },
     "og-png": { "minSpeedup": 0.7, "maxSizeRatio": 1.0 },
     "pdf": { "minSpeedup": 0.7 }

@@ -10,29 +10,59 @@ use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread::{self, JoinHandle};
 
 /// Background video decoded by ffmpeg straight to I420 at the output size.
+/// A dedicated reader thread prefetches frames into a small recycled buffer pool so pipe reads
+/// overlap with overlay blending and H.264 encoding.
 pub struct Base {
   child: Child,
+  ready: Option<Receiver<I420>>,
+  recycle: Option<SyncSender<I420>>,
+  reader: Option<JoinHandle<()>>,
   frame: I420,
   ended: bool,
 }
 
 impl Base {
   pub fn spawn(ffmpeg: &str, args: &[String], width: u32, height: u32) -> Result<Self, String> {
-    let child = Command::new(ffmpeg).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("{ffmpeg}: {e}"))?;
+    let mut child = Command::new(ffmpeg).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("{ffmpeg}: {e}"))?;
+    let mut stdout = child.stdout.take().ok_or_else(|| format!("{ffmpeg}: missing stdout"))?;
+    const POOL: usize = 4;
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<I420>(POOL);
+    let (free_tx, free_rx) = mpsc::sync_channel::<I420>(POOL);
+    for _ in 0..POOL {
+      let _ = free_tx.send(I420::new(width, height));
+    }
+    let reader = thread::spawn(move || {
+      while let Ok(mut buf) = free_rx.recv() {
+        let ok = stdout.read_exact(&mut buf.y).is_ok()
+          && stdout.read_exact(&mut buf.u).is_ok()
+          && stdout.read_exact(&mut buf.v).is_ok();
+        if !ok || ready_tx.send(buf).is_err() {
+          break;
+        }
+      }
+    });
     let mut frame = I420::new(width, height);
     frame.y.fill(16);
-    Ok(Self { child, frame, ended: false })
+    Ok(Self { child, ready: Some(ready_rx), recycle: Some(free_tx), reader: Some(reader), frame, ended: false })
   }
   /// Next frame; the last one is held when the stream ends early.
   fn next(&mut self) -> &mut I420 {
     if !self.ended {
-      let out = self.child.stdout.as_mut();
-      let ok = out.is_some_and(|o| {
-        o.read_exact(&mut self.frame.y).is_ok() && o.read_exact(&mut self.frame.u).is_ok() && o.read_exact(&mut self.frame.v).is_ok()
-      });
-      if !ok { self.ended = true; }
+      match self.ready.as_ref().and_then(|rx| rx.recv().ok()) {
+        Some(next) => {
+          let prev = std::mem::replace(&mut self.frame, next);
+          if let Some(tx) = &self.recycle {
+            let _ = tx.try_send(prev);
+          }
+        }
+        None => {
+          self.ended = true;
+        }
+      }
     }
     &mut self.frame
   }
@@ -40,8 +70,13 @@ impl Base {
 
 impl Drop for Base {
   fn drop(&mut self) {
+    self.ready.take();
+    self.recycle.take();
     let _ = self.child.kill();
     let _ = self.child.wait();
+    if let Some(h) = self.reader.take() {
+      let _ = h.join();
+    }
   }
 }
 

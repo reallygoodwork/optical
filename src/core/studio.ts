@@ -511,9 +511,21 @@ export class Studio {
     let prevSig: string | null = null;
     let rendered = 0, lastCoded = from;
     const composite = !!sink.layers && this.compositor && canCompositeLayers(ps) && mostlyMoving(ps, from, to, timeCss);
+    const staticAfter = this.fastPaths ? computeStaticAfter(ps) : null;
+    const stopFrame = staticAfter !== null ? Math.min(to, Math.max(from + 1, Math.ceil(staticAfter * ps.fps) + 1)) : to;
     try {
       for (let f = from; f < to; f++) {
         o.signal?.throwIfAborted();
+        if (f >= stopFrame && prevSig !== null) {
+          const code = f >= to - 2 || f - lastCoded >= ps.fps;
+          const p = sink.hold(f - from, code);
+          if (code) lastCoded = f;
+          p.catch(() => {});
+          inflight.push(p);
+          if (inflight.length >= sink.window) await inflight.shift();
+          if ((f - from) % 30 === 0) o.onProgress?.({ frame: f - from, frames: to - from });
+          continue;
+        }
         let vf: Map<string, RgbaImage | null> | null = null;
         if (ps.videos.length) {
           vf = new Map();
