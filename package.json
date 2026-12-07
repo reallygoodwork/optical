@@ -69,7 +69,6 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
-    "demo": "tsx scripts/demo.ts",
     "bench": "node --import tsx bench/bench.ts",
     "test:browser": "tsx test/browser/run.ts",
     "test:conformance": "tsx test/conformance/run.ts",
@@ -100,7 +99,6 @@
     "@myriaddreamin/typst-ts-node-compiler": "^0.7.0"
   },
   "devDependencies": {
-    "@napi-rs/canvas": "^1.1.1",
     "@semantic-release/exec": "^7.1.0",
     "@types/node": "^22.0.0",
     "@types/pngjs": "^6.0.5",

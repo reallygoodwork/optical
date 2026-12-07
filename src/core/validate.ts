@@ -1,6 +1,6 @@
 import type { Backend } from "./backend.js";
 import { SceneSchema, type Brand, type Layer, type Scene } from "./schema.js";
-import { resolveToken } from "./prepare.js";
+import { collectMissingTokens, resolveToken } from "./prepare.js";
 import { ensureIds, listIds } from "./edit.js";
 import { resolveSize } from "./sizes.js";
 
@@ -36,7 +36,7 @@ export async function validate(sceneInput: Scene, brand: Brand, backend?: Backen
 
   // tokens
   const missing: string[] = [];
-  resolveToken(JSON.stringify({ ...scene, layers: stripNodes(scene.layers) }), brand, missing);
+  collectMissingTokens(scene, brand, missing);
   for (const m of new Set(missing)) errors.push({ path: "tokens", message: `Unknown brand token ${m}. Known: ${knownTokens(brand).slice(0, 30).join(", ")}` });
 
   const seen = new Set<string>();
@@ -79,10 +79,6 @@ export async function validate(sceneInput: Scene, brand: Brand, backend?: Backen
   await Promise.all(media);
 
   return { ok: errors.length === 0, errors, warnings, info: { width: size.width, height: size.height, duration: scene.duration, layers: listIds(scene.layers) } };
-}
-
-function stripNodes(layers: Layer[]): unknown[] {
-  return layers.map((l) => (l.type === "node" ? { ...l, node: null } : l.type === "group" ? { ...l, children: stripNodes(l.children) } : l));
 }
 
 function knownTokens(brand: Brand) {

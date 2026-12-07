@@ -1,7 +1,7 @@
-import { test, before } from "node:test";
+import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNodeStudio, loadBrand, prepare, measureNode, type NodeStudio } from "../src/node/index.js";
@@ -23,6 +23,10 @@ const pngSize = (d: Uint8Array) => ({ w: new DataView(d.buffer, d.byteOffset).ge
 before(async () => {
   studio = createNodeStudio({ brand: await loadBrand("examples/brand/brand.json") });
   await studio.warm();
+});
+
+after(() => {
+  rmSync(tmp, { recursive: true, force: true });
 });
 
 test("still formats: png, jpeg, webp, svg, pdf", async () => {
@@ -171,23 +175,32 @@ test("agent tools: render returns a look image, sceneId, and edits by id", async
   assert.match((err.content[0] as any).text, /Layers: mark, quote/);
 });
 
-test("source layers: Canvas 2D (@napi-rs/canvas) drawn per frame, composited with motion", async () => {
-  const { createCanvas } = await import("@napi-rs/canvas");
+test("source layers: custom RGBA and CanvasLike sources drawn per frame, composited with motion", async () => {
   let calls = 0;
   studio.registerSource("orbit", {
     description: "dot orbiting the centre",
-    draw: ({ t, width, height, props }) => {
+    draw: ({ t, width, height }) => {
       calls++;
-      const c = createCanvas(width, height);
-      const g = c.getContext("2d");
-      g.fillStyle = String(props.bg ?? "#14121f");
-      g.fillRect(0, 0, width, height);
-      const a = t * Math.PI;
-      g.fillStyle = "#ff6b4a";
-      g.beginPath();
-      g.arc(width / 2 + Math.cos(a) * width * 0.3, height / 2 + Math.sin(a) * height * 0.3, width * 0.08, 0, Math.PI * 2);
-      g.fill();
-      return c as any;
+      const data = new Uint8ClampedArray(width * height * 4);
+      const cx = Math.round(width / 2 + Math.cos(t * Math.PI) * width * 0.3);
+      const cy = Math.round(height / 2 + Math.sin(t * Math.PI) * height * 0.3);
+      const r2 = (width * 0.08) ** 2;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 4;
+          const inside = (x - cx) ** 2 + (y - cy) ** 2 <= r2;
+          data[i] = inside ? 0xff : 0x2a;
+          data[i + 1] = inside ? 0x6b : 0x1b;
+          data[i + 2] = inside ? 0x4a : 0x5c;
+          data[i + 3] = 0xff;
+        }
+      }
+      // Exercise CanvasLike readback path in toRgba() without needing a native canvas binary.
+      return {
+        width,
+        height,
+        getContext: () => ({ getImageData: () => ({ width, height, data }) }),
+      };
     },
   });
   const scene = { size: "square", duration: 1, layers: [{ id: "canvas", type: "source" as const, source: "orbit", props: { bg: "#2a1b5c" } }, { id: "t", type: "text" as const, text: "canvas", color: "#fff", position: "bottom" as const, size: 80 }] };
@@ -223,6 +236,21 @@ test("fast paths: encoder-composited background video matches the reference path
   const fast = await studio.render(input, { format: "mp4", scale: 0.5, fresh: true });
   assert.ok(studio.lastStats.rendered < studio.lastStats.frames / 2, `overlay frames reused: ${JSON.stringify(studio.lastStats)}`);
   const a = join(tmp, "ref.mp4"), b = join(tmp, "fast.mp4");
+  writeFileSync(a, ref.data);
+  writeFileSync(b, fast.data);
+  const ssim = execSsim(a, b);
+  assert.ok(ssim >= 0.99, `SSIM ${ssim}`);
+  assert.equal(probe(fast.data, "mp4").streams[0].nb_frames, probe(ref.data, "mp4").streams[0].nb_frames);
+});
+
+test("fast paths: static-tail early-stop matches reference path for text-only MP4 (SSIM ≥ 0.99)", async () => {
+  const input = { template: "quote-card", props: { quote: "Static tail fast path", author: "Scout" } };
+  studio.fastPaths = false;
+  const ref = await studio.render(input, { format: "mp4", scale: 0.5, fresh: true });
+  studio.fastPaths = true;
+  const fast = await studio.render(input, { format: "mp4", scale: 0.5, fresh: true });
+  assert.ok(studio.lastStats.rendered < studio.lastStats.frames / 2, `static tail skipped: ${JSON.stringify(studio.lastStats)}`);
+  const a = join(tmp, "text-ref.mp4"), b = join(tmp, "text-fast.mp4");
   writeFileSync(a, ref.data);
   writeFileSync(b, fast.data);
   const ssim = execSsim(a, b);

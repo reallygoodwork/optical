@@ -1,5 +1,5 @@
 import type { Brand, Layer } from "./schema.js";
-import { defaultMargin, padBox, textProps, toPx, type PreparedLayer, type PreparedScene } from "./prepare.js";
+import { defaultMargin, textProps, toPx, type PreparedLayer, type PreparedScene } from "./prepare.js";
 import { poseAt, type Pose } from "./motion.js";
 
 /** Minimal Takumi node shapes (kept local so core has no runtime dependency on Takumi). */
@@ -52,12 +52,19 @@ function transformCss(p: Pose): Record<string, unknown> {
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const r4 = (n: number) => Math.round(n * 10000) / 10000;
 
+/**
+ * Called for every node that represents a layer while a frame compiles: "box" is the layer's own
+ * box (geometry, background, transform), "text" is the text node inside a text layer. The layout
+ * report uses this to map Takumi's measured tree back to layer ids.
+ */
+export type LayerTagger = (node: TNode, layerId: string, role: "box" | "text") => void;
+
 /** Build the Takumi node tree for the frame at scene time `t` (seconds). */
-export function compileFrame(ps: PreparedScene, t: number, media: FrameMedia): TNode {
+export function compileFrame(ps: PreparedScene, t: number, media: FrameMedia, tag?: LayerTagger): TNode {
   const { scene, brand, width: W, height: H } = ps;
   const children: TNode[] = [];
   for (const pl of ps.layers) {
-    const n = layerNode(pl, ps, t, media, true);
+    const n = layerNode(pl, ps, t, media, true, tag);
     if (n) children.push(n);
   }
   return {
@@ -137,13 +144,13 @@ export function compileLayers(ps: PreparedScene, t: number, media: FrameMedia): 
   const { brand, width: W, height: H } = ps;
   for (const pl of ps.layers) {
     if (!visible(pl, t, ps)) continue;
-    const raw = poseAt(pl.layer, pl.start, pl.end, ps.duration > 0 ? t : 1e6, brand, Math.min(W, H));
+    const raw = poseAt(pl.layer, pl.start, pl.end, ps.duration > 0 ? t : 1e6, brand, Math.min(W, H), pl.motion);
     // Never upscale a raster: while a layer is above scale 1 it's drawn once at its largest
     // scale and composited down from there (one raster for a whole Ken Burns); at ≤ 1 the
     // rest-pose raster is used, so settled frames stay exact.
     const R = raw.scale > 1 + 1e-4 ? maxScale(pl, ps) : 1;
     const pose: CompositePose = { x: raw.x, y: raw.y, scale: raw.scale / R, rotate: raw.rotate, opacity: Math.max(0, raw.opacity) };
-    const node = layerNode(pl, ps, t, media, true, (p) => ({ ...p, x: 0, y: 0, rotate: 0, opacity: 1, scale: R }));
+    const node = layerNode(pl, ps, t, media, true, undefined, (p) => ({ ...p, x: 0, y: 0, rotate: 0, opacity: 1, scale: R }));
     if (!node) continue;
     const outer = boxStyle(pl.layer, W, H, brand, true).outer !== undefined;
     layers.push({ id: pl.id, node: { type: "container", style: soloStyle, children: [node] }, path: outer ? [0, 0] : [0], pose });
@@ -158,7 +165,7 @@ function maxScale(pl: PreparedLayer, ps: PreparedScene): number {
   if (m === undefined) {
     m = 1;
     const end = Number.isFinite(pl.end) ? Math.min(pl.end, ps.duration) : ps.duration;
-    for (let t = Math.max(0, pl.start); t < end; t += 1 / ps.fps) m = Math.max(m, poseAt(pl.layer, pl.start, pl.end, t, ps.brand, Math.min(ps.width, ps.height)).scale);
+    for (let t = Math.max(0, pl.start); t < end; t += 1 / ps.fps) m = Math.max(m, poseAt(pl.layer, pl.start, pl.end, t, ps.brand, Math.min(ps.width, ps.height), pl.motion).scale);
     m = Math.ceil(m * 1000) / 1000;
     maxScales.set(pl, m);
   }
@@ -171,27 +178,28 @@ function visible(pl: PreparedLayer, t: number, ps: PreparedScene) {
   return t + eps >= pl.start && t < pl.end - eps;
 }
 
-function layerNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, top: boolean, poseFn?: (p: Pose) => Pose): TNode | null {
+function layerNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, top: boolean, tag?: LayerTagger, poseFn?: (p: Pose) => Pose): TNode | null {
   const { brand, width: W, height: H } = ps;
   const l = pl.layer;
   const inTime = visible(pl, t, ps);
   if (!inTime && top) return null;
   // Stills (no duration) always show the settled pose: entrances finished, no exits.
-  let pose = poseAt(l, pl.start, pl.end, ps.duration > 0 ? t : 1e6, brand, Math.min(W, H));
+  let pose = poseAt(l, pl.start, pl.end, ps.duration > 0 ? t : 1e6, brand, Math.min(W, H), pl.motion);
   if (poseFn) pose = poseFn(pose);
   if (!inTime) pose.opacity = 0;
 
   const box = boxStyle(l, W, H, brand, top);
-  const inner = contentNode(pl, ps, t, media, pose);
+  const inner = contentNode(pl, ps, t, media, pose, tag);
   const look: Record<string, unknown> = {
     ...paint(l.background),
-    ...(l.radius !== undefined ? { borderRadius: typeof l.radius === "number" ? l.radius : l.radius, overflow: "hidden" } : {}),
+    ...(l.radius !== undefined ? { borderRadius: l.radius, overflow: "hidden" } : {}),
     ...(l.padding !== undefined ? { padding: Array.isArray(l.padding) ? l.padding.map((p) => `${p}px`).join(" ") : l.padding } : {}),
     ...(l.shadow ? { boxShadow: l.shadow } : {}),
     ...transformCss(pose),
     ...(l.style ?? {}),
   };
   const boxNode: TNode = { type: "container", style: { display: "flex", ...box.inner, ...look }, children: inner ? [inner] : [] };
+  tag?.(boxNode, pl.id, "box");
   if (box.outer) return { type: "container", style: box.outer, children: [boxNode] };
   return boxNode;
 }
@@ -208,7 +216,7 @@ function boxStyle(l: Layer, W: number, H: number, brand: Brand, top: boolean) {
     const m = l.margin ?? defaultMargin(brand, W, H);
     return {
       outer: { position: "absolute", left: 0, top: 0, width: W, height: H, display: "flex", flexDirection: "column", padding: m, ...positionFlex(l.position) },
-      inner: { ...size, maxWidth: "100%", maxHeight: "100%", flexShrink: 0, ...(w === undefined && l.type !== "text" ? {} : {}) },
+      inner: { ...size, maxWidth: "100%", maxHeight: "100%", flexShrink: 0 },
     };
   }
   if (l.x !== undefined || l.y !== undefined || w !== undefined || h !== undefined) {
@@ -224,21 +232,18 @@ function boxStyle(l: Layer, W: number, H: number, brand: Brand, top: boolean) {
   return { inner: { position: "absolute", left: 0, top: 0, width: W, height: H } };
 }
 
-function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, pose: Pose): TNode | null {
+function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: FrameMedia, pose: Pose, tag?: LayerTagger): TNode | null {
   const l = pl.layer;
   const { brand, scene } = ps;
   switch (l.type) {
     case "text": {
-      const tp = textProps(l, brand, scene);
+      const tp = pl.textProps ?? textProps(l, brand, scene);
       const fitMode = l.fit ?? (l.height !== undefined ? "box" : "none");
       let text = l.uppercase ?? tp.uppercase ? l.text.toUpperCase() : l.text;
       if (pose.chars < 1) text = text.slice(0, Math.round(text.length * pose.chars));
       const pos = l.position ?? "";
       const vAlign = pos.includes("bottom") ? "flex-end" : pos.includes("top") ? "flex-start" : l.height !== undefined ? "center" : "flex-start";
-      return {
-        type: "container",
-        style: { display: "flex", flexDirection: "column", justifyContent: vAlign, width: "100%", height: "100%" },
-        children: [{
+      const textNode: TNode = {
           type: "text",
           text: text || "​",
           style: {
@@ -252,7 +257,12 @@ function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: Fra
             ...(fitMode === "line" ? { whiteSpace: "nowrap", textFit: "shrink" } : {}),
             width: "100%",
           },
-        }],
+        };
+      tag?.(textNode, pl.id, "text");
+      return {
+        type: "container",
+        style: { display: "flex", flexDirection: "column", justifyContent: vAlign, width: "100%", height: "100%" },
+        children: [textNode],
       };
     }
     case "image":
@@ -284,7 +294,7 @@ function contentNode(pl: PreparedLayer, ps: PreparedScene, t: number, media: Fra
     }
     case "group": {
       const dir = l.layout === "row" ? "row" : "column";
-      const kids = (pl.children ?? []).map((c) => layerNode(c, ps, t, media, false)).filter(Boolean) as TNode[];
+      const kids = (pl.children ?? []).map((c) => layerNode(c, ps, t, media, false, tag)).filter(Boolean) as TNode[];
       const stack = l.layout === "stack";
       return {
         type: "container",
@@ -324,4 +334,21 @@ export function measureNode(spec: { text: string; font?: string; weight?: number
   };
 }
 
-export { padBox };
+const pxIds = new WeakMap<object, number>();
+let nextPxId = 0;
+
+/**
+ * Cheap identity of a compiled frame for deduplication.
+ * Pixel buffers (video/source frames) are identified by object identity, not content.
+ */
+export function frameSignature(node: TNode, timeMs: number): string {
+  const json = JSON.stringify(node, (_k, v) => {
+    if (v && typeof v === "object" && v.data instanceof Uint8Array && typeof v.width === "number") {
+      let id = pxIds.get(v);
+      if (id === undefined) pxIds.set(v, (id = ++nextPxId));
+      return `#px${id}`;
+    }
+    return v;
+  });
+  return timeMs ? `${timeMs}|${json}` : json;
+}

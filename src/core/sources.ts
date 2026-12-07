@@ -44,17 +44,33 @@ export interface SourceDefinition {
   teardown?(): void | Promise<void>;
 }
 
+let scratchCanvas: any = null;
+let scratchCtx: any = null;
+
+function getScratchCtx(w: number, h: number) {
+  const Off = (globalThis as any).OffscreenCanvas;
+  if (!Off) return null;
+  if (!scratchCanvas) {
+    scratchCanvas = new Off(w, h);
+    scratchCtx = scratchCanvas.getContext("2d", { willReadFrequently: true });
+  } else if (scratchCanvas.width !== w || scratchCanvas.height !== h) {
+    scratchCanvas.width = w;
+    scratchCanvas.height = h;
+  } else {
+    scratchCtx.clearRect(0, 0, w, h);
+  }
+  return scratchCtx;
+}
+
 /** Normalise whatever a source returned into tightly-packed RGBA bytes. */
 export function toRgba(out: SourceOutput): RgbaImage | null {
   if (!out) return null;
   const isCanvas = typeof (out as CanvasLike).getContext === "function";
   // ImageBitmap / VideoFrame / HTMLImageElement: draw into a 2D canvas to read pixels.
   if (!isCanvas && !("data" in out && typeof (out as any).data !== "function")) {
-    const Off = (globalThis as any).OffscreenCanvas;
-    if (!Off) throw new Error("Can't read this source output without OffscreenCanvas");
     const w = (out as any).displayWidth ?? (out as any).width, h = (out as any).displayHeight ?? (out as any).height;
-    const c = new Off(w, h);
-    const g = c.getContext("2d", { willReadFrequently: true });
+    const g = getScratchCtx(w, h);
+    if (!g) throw new Error("Can't read this source output without OffscreenCanvas");
     g.drawImage(out, 0, 0);
     (out as any).close?.();
     const img = g.getImageData(0, 0, w, h);
@@ -73,10 +89,8 @@ export function toRgba(out: SourceOutput): RgbaImage | null {
     ctx2d = null;
   }
   if (!ctx2d) {
-    const Off = (globalThis as any).OffscreenCanvas;
-    if (!Off) throw new Error("Source returned a non-2D canvas but OffscreenCanvas is unavailable to read it back");
-    const copy = new Off(canvas.width, canvas.height);
-    ctx2d = copy.getContext("2d", { willReadFrequently: true });
+    ctx2d = getScratchCtx(canvas.width, canvas.height);
+    if (!ctx2d) throw new Error("Source returned a non-2D canvas but OffscreenCanvas is unavailable to read it back");
     ctx2d.drawImage(canvas, 0, 0);
   }
   const img = ctx2d.getImageData(0, 0, canvas.width, canvas.height);

@@ -1,3 +1,4 @@
+import type { MeasuredNode } from "./layout.js";
 import type { TNode, RgbaImage } from "./compile.js";
 import type { MediaInfo } from "./prepare.js";
 
@@ -85,6 +86,12 @@ export interface VideoEncodeOptions {
   audio: AudioClip[];
   /** composite this video under the frames (only when `supportsBaseVideo`) */
   base?: BaseVideo;
+  /** Hold the last piped frame until `duration` (only when `supportsStaticTail`). */
+  staticTail?: boolean;
+  /** Low-res draft encode hint (allows faster encoder presets). */
+  draft?: boolean;
+  /** Partial chunk encode hint (skips final-file passes like +faststart). */
+  partial?: boolean;
   signal?: AbortSignal;
 }
 
@@ -153,6 +160,8 @@ export interface Backend {
   render(node: TNode, opts: RenderFrameOptions): Promise<Uint8Array>;
   renderSvg(node: TNode, opts: { width: number; height: number; images?: ImageBytes[]; css?: string[] }): Promise<string>;
   measure(node: TNode): Promise<{ width: number; height: number }>;
+  /** Full layout of a frame: every node's box and every text line. Powers `studio.layout`. */
+  measureLayout?(node: TNode, opts: { width: number; height: number; images?: ImageBytes[]; css?: string[] }): Promise<MeasuredNode>;
   renderAnimation(frames: TNode[], opts: { width: number; height: number; fps: number; /** ms per frame; defaults to 1000/fps */ durations?: number[]; format: AnimFormat; dpr?: number; quality?: number; images?: ImageBytes[]; css?: string[] }): Promise<Uint8Array>;
   pdf(pages: TNode[], opts: { width: number; height: number; images?: ImageBytes[]; title?: string; css?: string[] }): Promise<Uint8Array>;
   openVideo(src: string, opts: VideoReadOptions): Promise<VideoReader>;
@@ -164,6 +173,8 @@ export interface Backend {
   typst?(source: string, opts: { inputs?: Record<string, string>; fontFiles?: Uint8Array[] }): Promise<Uint8Array>;
   /** Encoder can composite a background video itself (VideoEncodeOptions.base). */
   readonly supportsBaseVideo?: boolean;
+  /** Encoder can hold the last piped frame until `duration` (VideoEncodeOptions.staticTail). */
+  readonly supportsStaticTail?: boolean;
   /** Optional: rasterise + encode compiled frames natively. Resolves null when it can't take this job. */
   encodeNodeVideo?(opts: NodeVideoEncodeOptions): Promise<NodeVideoSink | null>;
   /** Can this backend encode this video format right now? */

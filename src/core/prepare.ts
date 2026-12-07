@@ -1,7 +1,8 @@
-import { BrandSchema, LayerSchema, SceneSchema, type Brand, type BrandInput, type Layer, type Scene, type Length, type Motion } from "./schema.js";
+import { BrandSchema, SceneSchema, type Brand, type BrandInput, type Layer, type Scene, type Length } from "./schema.js";
 import { resolveSize } from "./sizes.js";
 import { hashValue } from "./hash.js";
 import { ensureIds } from "./edit.js";
+import { buildMotionPlan, type MotionPlan } from "./motion.js";
 import { fromHtml } from "@takumi-rs/helpers/html";
 
 /** Restores browser box-sizing inside HTML layers (Takumi defaults every element to border-box). */
@@ -14,6 +15,16 @@ export interface MediaInfo {
   hasAudio: boolean;
   hasVideo: boolean;
   fps?: number;
+}
+
+export interface ResolvedTextProps {
+  font: string | undefined;
+  size: number;
+  weight: number | undefined;
+  lineHeight: number;
+  letterSpacing: number | undefined;
+  uppercase: boolean | undefined;
+  color: string;
 }
 
 export interface PreparedLayer {
@@ -29,6 +40,10 @@ export interface PreparedLayer {
   htmlNode?: unknown;
   /** text layers: font size after fitting */
   fittedSize?: number;
+  /** text layers: pre-resolved style props */
+  textProps?: ResolvedTextProps;
+  /** pre-normalized enter/exit/keyframe plan */
+  motion?: MotionPlan;
   media?: MediaInfo;
 }
 
@@ -132,10 +147,31 @@ function resolveDeep<T>(v: T, brand: Brand, missing: string[]): T {
   if (Array.isArray(v)) return v.map((x) => resolveDeep(x, brand, missing)) as T;
   if (v && typeof v === "object") {
     const out: Record<string, unknown> = {};
-    for (const [k, val] of Object.entries(v)) out[k] = k === "node" ? val : resolveDeep(val, brand, missing);
+    // A text layer's copy is content, not styling: "$39" or "$colors" in a headline must survive verbatim.
+    const isText = (v as Record<string, unknown>).type === "text";
+    for (const [k, val] of Object.entries(v)) out[k] = k === "node" || (isText && k === "text") ? val : resolveDeep(val, brand, missing);
     return out as T;
   }
   return v;
+}
+
+/** Collect unknown `$tokens` using the same rules as `prepare()` (skips `node` and text copy). */
+export function collectMissingTokens(v: unknown, brand: Brand, missing: string[]): void {
+  if (typeof v === "string") {
+    resolveToken(v, brand, missing);
+    return;
+  }
+  if (Array.isArray(v)) {
+    for (const x of v) collectMissingTokens(x, brand, missing);
+    return;
+  }
+  if (v && typeof v === "object") {
+    const isText = (v as Record<string, unknown>).type === "text";
+    for (const [k, val] of Object.entries(v)) {
+      if (k === "node" || (isText && k === "text")) continue;
+      collectMissingTokens(val, brand, missing);
+    }
+  }
 }
 
 /* ----------------------------------------------------------------------------------------------
@@ -172,7 +208,7 @@ function boxFor(layer: Layer, W: number, H: number, brand: Brand): { w: number; 
 
 const FIT_CACHE = new Map<string, number>();
 
-export async function prepare(sceneInput: Scene | unknown, brand: Brand, host: PrepareHost, opts: { strictTokens?: boolean; defaultDuration?: number } = {}): Promise<PreparedScene> {
+export async function prepare(sceneInput: Scene | unknown, brand: Brand, host: PrepareHost, opts: { strictTokens?: boolean; defaultDuration?: number; brandHash?: string } = {}): Promise<PreparedScene> {
   const parsed = parseScene(sceneInput);
   const missing: string[] = [];
   const scene = resolveDeep(parsed, brand, missing);
@@ -181,6 +217,7 @@ export async function prepare(sceneInput: Scene | unknown, brand: Brand, host: P
     throw new SceneError(`Unknown brand tokens: ${[...new Set(missing)].join(", ")}`, [...new Set(missing)].map((m) => ({ path: "tokens", message: `unknown token ${m}` })));
   }
   const { width, height } = resolveSize(scene.size);
+  const minDim = Math.min(width, height);
   const fps = scene.fps ?? 30;
   const images = new Set<string>();
   const css: string[] = [];
@@ -194,12 +231,20 @@ export async function prepare(sceneInput: Scene | unknown, brand: Brand, host: P
     return p;
   };
 
-  // First pass: ids, media probes, natural ends.
+  // First pass: ids, media probes, natural ends, pre-compiled motion & text props.
   async function walk(layers: Layer[], depth: number): Promise<PreparedLayer[]> {
     const out: PreparedLayer[] = [];
     for (const layer of layers) {
       const id = layer.id!;
-      const pl: PreparedLayer = { layer: { ...layer, id }, id, start: layer.start ?? 0, end: layer.end ?? Number.NaN, box: depth === 0 ? boxFor(layer, width, height, brand) : explicitBox(layer, width, height) };
+      const pl: PreparedLayer = {
+        layer: { ...layer, id },
+        id,
+        start: layer.start ?? 0,
+        end: layer.end ?? Number.NaN,
+        box: depth === 0 ? boxFor(layer, width, height, brand) : explicitBox(layer, width, height),
+        motion: buildMotionPlan(layer, brand, minDim),
+      };
+      if (layer.type === "text") pl.textProps = textProps(layer, brand, scene);
       if (layer.type === "image") images.add(layer.src);
       if (layer.type === "video") {
         pl.media = await probe(layer.src);
@@ -259,7 +304,7 @@ export async function prepare(sceneInput: Scene | unknown, brand: Brand, host: P
   finish(layers, duration > 0 ? duration : Infinity);
   await Promise.all(fitJobs);
 
-  const key = hashValue({ scene, brand: brand.name, brandHash: hashValue(brand) });
+  const key = hashValue({ scene, brand: brand.name, brandHash: opts.brandHash ?? hashValue(brand) });
   if (css.length || layers.some((l) => l.htmlNode)) css.unshift(BROWSER_COMPAT_CSS);
   return { scene, brand, width, height, fps, duration, frames, layers, images, videos, sources, css, key };
 }
@@ -269,19 +314,13 @@ function explicitBox(layer: Layer, W: number, H: number) {
   return w !== undefined && h !== undefined ? { w: Math.round(w), h: Math.round(h) } : null;
 }
 
-export function motionLength(m: Motion | undefined, brand: Brand): number {
-  if (!m) return 0;
-  if (typeof m === "string") return brand.motion.duration ?? 0.6;
-  return (m.delay ?? 0) + (m.duration ?? brand.motion.duration ?? 0.6);
-}
-
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
 /* ----------------------------------------------------------------------------------------------
  * Text styles + fitting
  * --------------------------------------------------------------------------------------------*/
 
-export function textProps(layer: Extract<Layer, { type: "text" }>, brand: Brand, scene: Scene) {
+export function textProps(layer: Extract<Layer, { type: "text" }>, brand: Brand, scene: Scene): ResolvedTextProps {
   const named = layer.textStyle ? brand.text[layer.textStyle] : undefined;
   const font = resolveToken(layer.font ?? named?.font ?? scene.font ?? brand.defaults.font ?? brand.fonts.body ?? "", brand) || undefined;
   return {
@@ -297,21 +336,30 @@ export function textProps(layer: Extract<Layer, { type: "text" }>, brand: Brand,
 
 async function fitText(pl: PreparedLayer, brand: Brand, scene: Scene, host: PrepareHost): Promise<number> {
   const l = pl.layer as Extract<Layer, { type: "text" }>;
-  const tp = textProps(l, brand, scene);
+  const tp = pl.textProps ?? textProps(l, brand, scene);
   const pad = padBox(l.padding);
   const width = pl.box!.w - pad.x;
   const maxH = pl.box!.h - pad.y;
-  const key = hashValue({ t: l.text, tp, width, maxH, min: l.minSize });
+  const key = `${l.text}\0${tp.font ?? ""}\0${tp.weight ?? ""}\0${tp.size}\0${tp.lineHeight}\0${tp.letterSpacing ?? ""}\0${tp.uppercase ? 1 : 0}\0${width}\0${maxH}\0${l.minSize ?? 8}`;
   const cached = FIT_CACHE.get(key);
-  if (cached) return cached;
-  const fits = async (size: number) => (await host.measureText!({ text: l.text, font: tp.font, weight: tp.weight, size, lineHeight: tp.lineHeight, letterSpacing: tp.letterSpacing, uppercase: tp.uppercase, width })).height <= maxH + 0.5;
+  if (cached !== undefined) return cached;
+  const measureH = (size: number) =>
+    host.measureText!({ text: l.text, font: tp.font, weight: tp.weight, size, lineHeight: tp.lineHeight, letterSpacing: tp.letterSpacing, uppercase: tp.uppercase, width }).then((m) => m.height);
   let hi = tp.size;
   let result = hi;
-  if (!(await fits(hi))) {
+  const hHi = await measureH(hi);
+  if (hHi > maxH + 0.5) {
     let lo = l.minSize ?? 8;
-    for (let i = 0; i < 9 && hi - lo > 0.5; i++) {
+    // Area scales roughly with size²; probing the proportional estimate halves binary search iterations.
+    const est = Math.max(lo, Math.min(hi - 0.5, hi * Math.sqrt(maxH / Math.max(1, hHi))));
+    if (est > lo + 0.5 && est < hi - 0.5) {
+      if ((await measureH(est)) <= maxH + 0.5) lo = est;
+      else hi = est;
+    }
+    for (let i = 0; i < 8 && hi - lo > 0.5; i++) {
       const mid = (lo + hi) / 2;
-      if (await fits(mid)) lo = mid; else hi = mid;
+      if ((await measureH(mid)) <= maxH + 0.5) lo = mid;
+      else hi = mid;
     }
     result = Math.floor(lo * 2) / 2;
   }
@@ -334,5 +382,3 @@ export function allLayers(pls: PreparedLayer[]): PreparedLayer[] {
   go(pls);
   return out;
 }
-
-export { LayerSchema };

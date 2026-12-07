@@ -3,274 +3,1746 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Optical by Really Good Work Inc.: one scene in, every brand asset out</title>
-<meta name="description" content="Write an asset once as JSON. Optical renders it as a PNG, GIF, MP4 or PDF, in your brand, fast enough for an agent to try ten versions. Free and open source, from Really Good Work Inc.">
+<title>Optical — Deterministic brand rendering from JSON</title>
+<meta name="description" content="Compile one JSON scene and your brand tokens into PNG, GIF, MP4, WebM, SVG, and PDF. Built in Rust with no headless browser. Runs on the user's device or your server. MIT open source.">
 <link rel="canonical" href="https://optical.reallygood.work/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://optical.reallygood.work/">
-<meta property="og:title" content="Optical: one scene in, every brand asset out">
-<meta property="og:description" content="Write an asset once as JSON. Get the PNG, GIF, MP4 and PDF, in your brand.">
+<meta property="og:title" content="Optical — Deterministic brand rendering from JSON">
+<meta property="og:description" content="One JSON scene in. PNG, GIF, MP4, SVG, and PDF out, in your brand, rendered in Rust.">
 <meta property="og:image" content="https://optical.reallygood.work/media/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:site" content="@reallygoodwork">
-<meta name="theme-color" content="#000000">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 fill=%22%23000%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%229%22 fill=%22none%22 stroke=%22%23E5484D%22 stroke-width=%223%22/%3E%3C/svg%3E">
+<meta name="theme-color" content="#FFFFFF">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 fill=%22%23FFFFFF%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%229%22 fill=%22none%22 stroke=%22%23111111%22 stroke-width=%222.5%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%222.5%22 fill=%22%23111111%22/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
 <link rel="preload" href="media/PaperMono.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-@font-face{font-family:'Paper Mono';src:url('media/PaperMono.woff2') format('woff2');font-weight:100 800;font-style:normal;font-display:swap}
-body{margin:0;background:#000}
-.pg{
-  /* two text tones on pure black: fg 17.1:1, dim Lc 61 */
-  --color-bg-page:#000000; --color-bg-surface:#0D0D0D; --color-border:#595855;
-  --color-text-primary:#E8E8E6; --color-text-dim:#B3B3B0; --color-bg-plate:#1A1A1A; --color-text-plate-dim:#C4C4C1;
-  --color-text-secondary:var(--color-text-primary); --color-text-tertiary:var(--color-text-plate-dim); --color-ink:#E5484D;
-  --text-body:0.8125rem; --text-small:0.75rem; --text-statement:1.25rem;
-  background:var(--color-bg-page);color:var(--color-text-primary);
-  font-family:'Paper Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
-  font-size:var(--text-body);line-height:1.5;font-weight:400;text-transform:uppercase;letter-spacing:0.02em;
-  -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
-.pg a{color:inherit;text-decoration:none}
-.pg a:hover{color:var(--color-text-dim)}
-.pg a:focus-visible{outline:1px solid var(--color-text-primary);outline-offset:3px}
-.br::before{content:"[\00a0"} .br::after{content:"\00a0]"}
-.skip{position:absolute;left:-999px}
-.skip:focus{left:1rem;top:1rem;background:var(--color-text-primary);color:var(--color-bg-page)!important;padding:0.25rem 0.5rem;z-index:1}
-.wrap{max-width:64rem;margin:0 auto;padding:0 2rem}
-header{display:flex;justify-content:space-between;align-items:baseline;gap:1.5rem;padding:1.5rem 0}
-.nav{display:flex;gap:1.5rem;flex-wrap:wrap}
-.sec{display:grid;grid-template-columns:12rem 1fr;column-gap:2rem;padding:4.5rem 0 0}
-.lab{min-width:0}
-.body{min-width:0;max-width:42rem}
-.statement{margin:0;font-size:var(--text-statement);line-height:1.3;font-weight:400;letter-spacing:0.01em;text-wrap:balance;max-width:28ch}
-h2{margin:0;font-size:var(--text-body);line-height:1.5;font-weight:600;letter-spacing:0.04em}
-p{margin:1.25rem 0 0;max-width:56ch;text-wrap:pretty}
-h2 + p{margin-top:0.75rem}
-.rows{margin-top:2rem;display:grid;row-gap:1.75rem}
-.row{display:grid;grid-template-columns:minmax(0,13rem) minmax(0,1fr);column-gap:1.5rem}
-.row .k{min-width:0}
-.row .v{min-width:0;display:flex;flex-direction:column;text-wrap:pretty;overflow-wrap:anywhere}
-.row .v .d{color:var(--color-text-dim)}
-ol.steps{list-style:none;margin:2rem 0 0;padding:0;display:grid;row-gap:1.25rem;max-width:56ch}
-ol.steps li{display:grid;grid-template-columns:2.5rem 1fr}
-.plate{margin:2.5rem 0 0;background:var(--color-bg-plate);padding:0 0.5rem 0.5rem}
-.pl-h{display:flex;align-items:center;justify-content:space-between;gap:1rem;min-height:2.25rem;font-size:var(--text-small)}
-.pl-h .chip{background:var(--color-text-primary);color:var(--color-bg-page);padding:0.1875rem 0.5rem;font-weight:500;white-space:nowrap}
-.pl-h .t{text-align:end;min-width:0}
-.plate .media,.plate .scroll svg{background:var(--color-bg-page)}
-.plate .cap{margin:0;padding:0.625rem 0.25rem 0.125rem;color:var(--color-text-plate-dim)}
-.plate pre.code{margin:0;padding:1rem 1.125rem;background:var(--color-bg-page)}
-.plate .sub{display:block;padding:0.5rem 0.25rem 0;font-size:var(--text-small);color:var(--color-text-plate-dim)}
-.media{display:block;width:100%;height:auto;background:var(--color-bg-surface)}
-figure{margin:2.5rem 0 0}
-.cap{margin-top:0.625rem;font-size:var(--text-small);color:var(--color-text-dim)}
-.reels{display:grid;grid-template-columns:minmax(0,9fr) minmax(0,16fr);gap:0.5rem;align-items:start}
-.reels .wide{grid-column:1 / -1}
-.scroll{overflow-x:auto;overscroll-behavior-x:contain}
-.scroll svg{display:block;width:100%;height:auto}
-pre.code{margin:2rem 0 0;padding:1.25rem 0;font:inherit;font-size:var(--text-small);line-height:1.8;text-transform:none;letter-spacing:0;white-space:pre;overflow-x:auto;color:var(--color-text-primary)}
-pre.code i{font-style:normal;color:var(--color-text-dim)}
-code{font:inherit;text-transform:none;letter-spacing:0}
-.mark{display:block;margin:7rem 0 0;font-size:clamp(2.5rem,9vw,6.5rem);line-height:0.9;font-weight:700;letter-spacing:-0.04em;text-wrap:balance}
-footer{display:grid;grid-template-columns:12rem 1fr;column-gap:2rem;padding:2rem 0 2.5rem;color:var(--color-text-dim)}
-footer .body{display:flex;flex-wrap:wrap;justify-content:space-between;gap:1rem}
-@media (max-width:760px){
-  .wrap{padding:0 1.25rem}
-  .sec,footer{grid-template-columns:1fr;padding-top:3.5rem}
-  .lab{margin-bottom:1.25rem}
-  .row{grid-template-columns:minmax(0,9rem) minmax(0,1fr);column-gap:1rem}
-  .nav .n{display:none}
-  .reels{grid-template-columns:1fr}
-  .reels .tall{max-width:20rem}
-  .scroll svg{min-width:40rem}
-  footer{padding-top:2rem}
+@font-face {
+  font-family: 'Paper Mono';
+  src: url('media/PaperMono.woff2') format('woff2');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #FFFFFF;
+  --surface: #F7F7F7;
+  --surface-strong: #EFEFEF;
+  --rule: #E5E5E5;
+  --rule-strong: #111111;
+
+  --ink: #111111;
+  --ink-secondary: #4D4D4D;
+  --ink-muted: #707070;
+
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: 'Paper Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  scroll-behavior: smooth;
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  overflow-x: clip;
+}
+
+::selection {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip {
+  position: absolute;
+  inset-inline-start: -9999px;
+  top: 0.75rem;
+  z-index: 100;
+  padding: 0.5rem 0.75rem;
+  background: var(--ink);
+  color: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+.skip:focus { inset-inline-start: 1rem; }
+
+.page {
+  max-width: 72rem;
+  margin-inline: auto;
+  padding-inline: 2rem;
+}
+
+/* ---------------- Masthead ---------------- */
+.masthead {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--rule);
+}
+
+.masthead-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  min-height: 3.5rem;
+}
+
+.wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  letter-spacing: -0.02em;
+  min-height: 2.5rem;
+}
+
+.wordmark svg {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  padding: 0 0.625rem;
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
+  transition: color 120ms ease;
+}
+
+@media (hover: hover) {
+  .nav a:hover { color: var(--ink); }
+}
+
+.nav .ext {
+  margin-inline-start: 0.5rem;
+  padding: 0 0.75rem;
+  min-height: 2rem;
+  border: 1px solid var(--ink);
+  color: var(--ink);
+  font-weight: 500;
+}
+@media (hover: hover) {
+  .nav .ext:hover {
+    background: var(--ink);
+    color: var(--bg);
+  }
+}
+
+.mobile-nav {
+  display: none;
+  position: relative;
+}
+
+.mobile-nav summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.25rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+}
+.mobile-nav summary::-webkit-details-marker { display: none; }
+
+.mobile-drawer {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 0.5rem);
+  min-width: 13rem;
+  background: var(--bg);
+  border: 1px solid var(--ink);
+  display: flex;
+  flex-direction: column;
+}
+
+.mobile-drawer a {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0 1rem;
+  border-bottom: 1px solid var(--rule);
+  font-size: 0.875rem;
+  color: var(--ink);
+}
+.mobile-drawer a:last-child { border-bottom: 0; }
+.mobile-drawer a:hover { background: var(--surface); }
+
+/* ---------------- Typography ---------------- */
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  padding-block: 0.75rem;
+  border-bottom: 1.5px solid var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(2.375rem, 5vw, 3.875rem);
+  line-height: 1.04;
+  font-weight: 600;
+  letter-spacing: -0.038em;
+  color: var(--ink);
+  text-wrap: balance;
+}
+
+h2 {
+  margin: 0;
+  font-size: clamp(1.375rem, 2.3vw, 1.875rem);
+  line-height: 1.18;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  text-wrap: balance;
+}
+
+h3 {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+p {
+  margin: 0;
+  color: var(--ink-secondary);
+  text-wrap: pretty;
+}
+
+code {
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  color: var(--ink);
+  background: var(--surface);
+  padding: 0.1rem 0.3rem;
+  border: 1px solid var(--rule);
+}
+
+/* ---------------- Buttons & Controls ---------------- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.5rem;
+  padding: 0 1.125rem;
+  border: 1px solid var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .btn:active { transform: scale(0.97); }
+}
+
+.btn-solid {
+  background: var(--ink);
+  color: var(--bg);
+}
+@media (hover: hover) {
+  .btn-solid:hover { background: #2A2A2A; border-color: #2A2A2A; }
+}
+
+.btn-outline {
+  background: var(--bg);
+  color: var(--ink);
+}
+@media (hover: hover) {
+  .btn-outline:hover { background: var(--surface); }
+}
+
+/* ---------------- Title Block ---------------- */
+.title-block {
+  padding-block: 3.5rem 4rem;
+}
+
+.title-block h1 {
+  margin-top: 2.25rem;
+  max-width: 19ch;
+}
+
+.abstract-grid {
+  margin-top: 2.25rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 2.5rem;
+  align-items: start;
+}
+
+.abstract-grid p {
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  max-width: 54ch;
+}
+
+.action-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cmd-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  min-height: 2.5rem;
+  padding-inline-start: 0.875rem;
+  font-family: var(--font-mono);
+  font-size: 0.78125rem;
+  color: var(--ink);
+  min-width: 0;
+}
+
+.cmd-bar span {
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+.cmd-bar span::-webkit-scrollbar { display: none; }
+
+.cmd-bar b {
+  color: var(--ink-muted);
+  font-weight: 400;
+  margin-inline-end: 0.45rem;
+  user-select: none;
+}
+
+.copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 2.5rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-inline-start: 1px solid var(--rule);
+  background: var(--bg);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+@media (hover: hover) {
+  .copy-btn:hover {
+    background: var(--ink);
+    color: var(--bg);
+  }
+}
+
+/* ---------------- Interactive Specimen ---------------- */
+.specimen {
+  margin-top: 3rem;
+  border: 1px solid var(--rule);
+}
+
+.specimen-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0 0 0 1rem;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+  min-height: 2.5rem;
+}
+
+.specimen-label {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.5rem;
+  padding: 0 0.875rem;
+  border: 0;
+  border-inline-start: 1px solid var(--rule);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+@media (hover: hover) {
+  .tab:hover { color: var(--ink); background: var(--surface-strong); }
+}
+
+.tab[aria-selected="true"] {
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.specimen-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+}
+
+.pane {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pane-code {
+  border-inline-end: 1px solid var(--rule);
+  background: var(--bg);
+}
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--rule);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.pane-head strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+pre.code {
+  margin: 0;
+  padding: 1.125rem 1.25rem;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.72;
+  overflow-x: auto;
+  color: var(--ink);
+  background: var(--bg);
+  tab-size: 2;
+}
+
+pre.code .c { color: var(--ink-muted); }
+pre.code .k { font-weight: 600; color: var(--ink); }
+
+.hl-line {
+  display: block;
+  margin-inline: -1.25rem;
+  padding-inline: 1.25rem;
+  background: var(--surface);
+  border-inline-start: 2.5px solid var(--ink);
+}
+
+.stage-body {
+  flex: 1;
+  min-height: 22rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.75rem 1.5rem;
+  background: var(--surface);
+}
+
+.stage-frame {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid #D4D4D4;
+  background: #111;
+}
+
+.stage-frame[data-aspect="reel"] { width: 11.25rem; aspect-ratio: 9 / 16; }
+.stage-frame[data-aspect="square"] { width: 17rem; aspect-ratio: 1 / 1; }
+.stage-frame[data-aspect="landscape"] { width: 100%; max-width: 25rem; aspect-ratio: 16 / 9; }
+
+.stage-frame video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.pane-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 1rem;
+  border-top: 1px solid var(--rule);
+  background: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+/* ---------------- Swiss Two-Column Document Sections ---------------- */
+.doc-section {
+  scroll-margin-top: 4rem;
+  border-top: 1px solid var(--rule);
+  padding-block: 4rem;
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  column-gap: 3rem;
+  align-items: start;
+}
+
+.rail {
+  position: sticky;
+  top: 4.75rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.rail .num {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+}
+
+.content > p {
+  max-width: 60ch;
+}
+
+/* ---------------- Swiss Key-Value Tables ---------------- */
+.spec-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-top: 1.5px solid var(--ink);
+  border-bottom: 1px solid var(--rule);
+}
+
+.spec-table th,
+.spec-table td {
+  text-align: start;
+  vertical-align: top;
+  padding: 0.875rem 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: 0.9375rem;
+}
+
+.spec-table tr:last-child th,
+.spec-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.spec-table th {
+  width: 13rem;
+  padding-inline-end: 1.5rem;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.spec-table td {
+  color: var(--ink-secondary);
+}
+
+.spec-table .mono-key {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+.spec-table .num-col {
+  text-align: end;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.spec-table thead th {
+  padding: 0.625rem 0;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  font-weight: 500;
+  border-bottom: 1px solid var(--ink);
+}
+
+.spec-table thead th.num-col {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+/* Origin note */
+.note-rule {
+  padding: 1.125rem 1.25rem;
+  border-inline-start: 2px solid var(--ink);
+  background: var(--surface);
+  font-size: 0.9375rem;
+  color: var(--ink-secondary);
+  max-width: 62ch;
+}
+.note-rule strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Numbered Steps */
+ol.spec-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1.5px solid var(--ink);
+}
+
+ol.spec-steps li {
+  display: grid;
+  grid-template-columns: 3rem 10rem minmax(0, 1fr);
+  gap: 0.5rem 1.25rem;
+  padding: 0.9375rem 0;
+  border-bottom: 1px solid var(--rule);
+  align-items: baseline;
+}
+
+ol.spec-steps .step-idx {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+ol.spec-steps .step-title {
+  font-weight: 600;
+  font-size: 0.9375rem;
+  color: var(--ink);
+}
+
+ol.spec-steps .step-desc {
+  font-size: 0.9375rem;
+  color: var(--ink-secondary);
+}
+
+/* ---------------- Reels Gallery ---------------- */
+.reels-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.reel-item {
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  padding: 0.625rem;
+  min-width: 0;
+}
+
+.reel-item.wide { grid-column: 1 / -1; }
+
+.reel-frame {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid #D4D4D4;
+  background: #111;
+}
+
+.reel-frame video {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.play-btn {
+  position: absolute;
+  z-index: 2;
+  inset-inline-end: 0.5rem;
+  bottom: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.5rem;
+  min-height: 2.25rem;
+  padding: 0 0.625rem;
+  border: 1px solid var(--ink);
+  background: rgba(255, 255, 255, 0.94);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+@media (hover: hover) {
+  .play-btn:hover {
+    background: var(--ink);
+    color: var(--bg);
+  }
+}
+
+.reel-cap {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  padding-top: 0.625rem;
+  font-size: 0.875rem;
+}
+
+.reel-cap strong {
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.reel-cap span {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+/* ---------------- Technical Diagrams ---------------- */
+.diagrams {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.figure {
+  margin: 0;
+  border: 1px solid var(--rule);
+  min-width: 0;
+}
+
+.figure-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.figure-head strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.figure-svg {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  background: var(--bg);
+}
+
+.figure-svg svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.figure figcaption {
+  padding: 0.625rem 1rem;
+  border-top: 1px solid var(--rule);
+  background: var(--surface);
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
+}
+
+/* ---------------- Code Box ---------------- */
+.code-box {
+  border: 1px solid var(--rule);
+  min-width: 0;
+}
+
+.code-box-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+}
+
+.code-box-head .tabs .tab:first-child { border-inline-start: 0; }
+
+.code-box-head .copy-btn {
+  min-height: 2.5rem;
+}
+
+.qs-panel[hidden] { display: none; }
+
+/* ---------------- Colophon Footer ---------------- */
+footer {
+  border-top: 1.5px solid var(--ink);
+  padding-block: 2rem 3rem;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+}
+
+.footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  align-items: baseline;
+}
+
+.footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+}
+
+.footer-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  color: var(--ink-secondary);
+  text-decoration: underline;
+  text-decoration-color: var(--rule);
+  text-underline-offset: 3px;
+}
+@media (hover: hover) {
+  .footer-links a:hover {
+    color: var(--ink);
+    text-decoration-color: var(--ink);
+  }
+}
+
+.footer-meta {
+  margin-top: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+/* ---------------- Responsive ---------------- */
+@media (max-width: 920px) {
+  .abstract-grid,
+  .specimen-grid,
+  .doc-section {
+    grid-template-columns: 1fr;
+  }
+  .doc-section { row-gap: 1.5rem; padding-block: 3rem; }
+  .rail { position: static; flex-direction: row; gap: 1rem; }
+  .pane-code { border-inline-end: 0; border-bottom: 1px solid var(--rule); }
+}
+
+@media (max-width: 720px) {
+  .page { padding-inline: 1.25rem; }
+  .nav { display: none; }
+  .mobile-nav { display: block; }
+  .title-block { padding-block: 2.25rem 3rem; }
+  .reels-grid { grid-template-columns: 1fr; }
+  .specimen-bar { padding: 0; }
+  .specimen-label { padding: 0.625rem 0.875rem; width: 100%; border-bottom: 1px solid var(--rule); }
+  .tabs { width: 100%; }
+  .tabs .tab { flex: 1; justify-content: center; border-inline-start: 0; border-inline-end: 1px solid var(--rule); }
+  .tabs .tab:last-child { border-inline-end: 0; }
+  ol.spec-steps li { grid-template-columns: 2.25rem minmax(0, 1fr); }
+  ol.spec-steps .step-desc { grid-column: 2; }
+  .spec-table th { width: 8.5rem; padding-inline-end: 1rem; }
+  .figure-svg svg { min-width: 34rem; }
+}
+
+@media (max-width: 420px) {
+  .page { padding-inline: 1rem; }
+  .spec-table th, .spec-table td { font-size: 0.875rem; }
 }
 </style>
 </head>
 <body>
-<div class="pg" id="top">
-<a class="skip" href="#intro">Skip to content</a>
-<div class="wrap">
-<header>
-<a href="#top">Optical</a>
-<nav class="nav" aria-label="Main"><a class="n br" href="#how">How</a><a class="n br" href="#reels">Reels</a><a class="n br" href="#speed">Speed</a><a class="n br" href="#agents">Agents</a><a class="n br" href="#about">Studio</a><a class="br" href="https://github.com/reallygoodwork/optical">Code</a></nav>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="masthead">
+  <div class="page masthead-inner">
+    <a class="wordmark" href="#top" aria-label="Optical home">
+      <svg viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="10" cy="10" r="7.5" fill="none" stroke="#111111" stroke-width="2"/>
+        <circle cx="10" cy="10" r="2" fill="#111111"/>
+      </svg>
+      <span>Optical</span>
+    </a>
+
+    <nav class="nav" aria-label="Primary">
+      <a href="#purpose">Purpose</a>
+      <a href="#spec">Spec</a>
+      <a href="#reels">Specimens</a>
+      <a href="#performance">Performance</a>
+      <a href="#agents">Agents</a>
+      <a href="#install">Install</a>
+      <a class="ext" href="https://github.com/reallygoodwork/optical">GitHub</a>
+    </nav>
+
+    <details class="mobile-nav">
+      <summary aria-label="Open navigation menu">Index</summary>
+      <nav class="mobile-drawer" aria-label="Mobile">
+        <a href="#purpose">01 Purpose</a>
+        <a href="#spec">02 Specification</a>
+        <a href="#reels">03 Specimens</a>
+        <a href="#performance">04 Performance</a>
+        <a href="#agents">05 Agents &amp; MCP</a>
+        <a href="#verification">06 Verification</a>
+        <a href="#install">07 Install</a>
+        <a href="https://github.com/reallygoodwork/optical">GitHub repository</a>
+      </nav>
+    </details>
+  </div>
 </header>
-<main>
-<section class="sec" id="intro">
-<div class="lab">Optical<br>A Really Good Work Inc. project</div>
-<div class="body">
-<h1 class="statement">One scene in. Every asset your brand needs out.</h1>
-<p>Write an asset once, as JSON. Optical renders it as a PNG, GIF, MP4 or PDF, in your brand, fast enough for an agent to try ten versions.</p>
-</div>
-</section>
 
-<section class="sec" id="problem">
-<div class="lab">01 The problem</div>
-<div class="body">
-<h2>Brand work still gets made one size at a time.</h2>
-<p>A launch needs a story, a square, a banner, a share card, a GIF and a PDF. Someone builds the same thing six times. Then the copy changes and they do it again.</p>
-<p>Agents can write the copy now. They can’t make it look like you. That part still lands on a designer’s desk, one file at a time.</p>
-</div>
-</section>
+<main id="main" class="page">
+  <!-- TITLE & ABSTRACT -->
+  <section class="title-block" id="top">
+    <div class="meta-line">
+      <span>@reallygoodwork/optical · v0.1</span>
+      <span>MIT License · Node · Browser · MCP</span>
+    </div>
 
-<section class="sec" id="how">
-<div class="lab">02 How it works</div>
-<div class="body">
-<h2>Write the scene. Get the files.</h2>
-<ol class="steps"><li><span>01</span><span>Describe the asset as layers: text, images, video, shapes, even real HTML. Each layer gets timing and motion.</span></li><li><span>02</span><span>Point it at your brand. Colours, fonts and type styles come from tokens, not hex codes.</span></li><li><span>03</span><span>Optical draws every frame in Rust. No headless browser.</span></li><li><span>04</span><span>Out come the formats and sizes you asked for, all in one call.</span></li></ol>
-<figure class="plate"><div class="pl-h"><span class="chip">Code 01</span><span class="t">A scene · JSON</span></div><pre class="code">{
-  "size": "instagram-story",
-  "duration": 6,
-  "layers": [
-    { "type": "video", "src": "launch.mp4", "trim": [2, 8] },
-    { "id": "headline", "type": "text", "text": "Summon the crew.",
-      "textStyle": "display", "position": "bottom-left", "width": "80%",
-      "enter": "rise" },
-    { "id": "logo", "type": "image", "src": "$assets.logo",
-      "position": "top-left", "width": "30%",
-      "enter": { "preset": "fade", "delay": 0.4 } }
+    <h1>One JSON scene. Every brand asset out.</h1>
+
+    <div class="abstract-grid">
+      <p>Optical compiles a plain JSON scene and your brand tokens into PNG, JPEG, WebP, GIF, MP4, WebM, SVG, and PDF. Built in Rust with no headless browser, it runs identically on the user’s device (WebAssembly + WebCodecs) and on your server (Node + ffmpeg), fast enough for apps and AI agents to iterate live.</p>
+
+      <div class="action-stack">
+        <div class="action-row">
+          <a class="btn btn-solid" href="#install">Install &amp; quick start</a>
+          <a class="btn btn-outline" href="https://github.com/reallygoodwork/optical">Source on GitHub</a>
+        </div>
+        <div class="cmd-bar">
+          <span><b>$</b>npm i github:reallygoodwork/optical</span>
+          <button type="button" class="copy-btn" data-copy="npm i github:reallygoodwork/optical" aria-label="Copy install command">Copy</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- INTERACTIVE SPECIMEN -->
+    <div class="specimen" aria-label="Interactive scene to output specimen">
+      <div class="specimen-bar">
+        <span class="specimen-label">Specimen 01 — Single scene, multiple aspect ratios</span>
+        <div class="tabs" role="tablist" aria-label="Select output size">
+          <button type="button" class="tab" role="tab" aria-selected="true" data-stage="reel">Reel 9:16</button>
+          <button type="button" class="tab" role="tab" aria-selected="false" data-stage="square">Square 1:1</button>
+          <button type="button" class="tab" role="tab" aria-selected="false" data-stage="landscape">Landscape 16:9</button>
+        </div>
+      </div>
+
+      <div class="specimen-grid">
+        <div class="pane pane-code">
+          <div class="pane-head">
+            <strong>scene.json</strong>
+            <span>Brand tokens + relative placement</span>
+          </div>
+<pre class="code" aria-label="Example Optical scene JSON">{
+<span class="hl-line" id="stage-size-line">  <span class="k">"size"</span>: "instagram-story",  <span class="c">// 1080×1920</span></span>  <span class="k">"duration"</span>: 6,
+  <span class="k">"layers"</span>: [
+    { <span class="k">"type"</span>: "video", <span class="k">"src"</span>: "launch.mp4", <span class="k">"trim"</span>: [2, 8] },
+    {
+      <span class="k">"id"</span>: "headline",
+      <span class="k">"type"</span>: "text",
+      <span class="k">"text"</span>: "Summon the crew.",
+      <span class="k">"textStyle"</span>: "display",
+      <span class="k">"position"</span>: "bottom-left",
+      <span class="k">"width"</span>: "80%",
+      <span class="k">"enter"</span>: "rise"
+    },
+    {
+      <span class="k">"id"</span>: "logo",
+      <span class="k">"type"</span>: "image",
+      <span class="k">"src"</span>: "$assets.logo",
+      <span class="k">"position"</span>: "top-left",
+      <span class="k">"enter"</span>: { <span class="k">"preset"</span>: "fade", <span class="k">"delay"</span>: 0.4 }
+    }
   ]
-}</pre><figcaption class="cap">Positions and widths, not pixels. The same scene reflows to a square or a banner.</figcaption></figure>
-<p>Render it as <code>["mp4", "gif", "png"]</code> in <code>["instagram-story", "square", "og"]</code> and you get nine files back.</p>
-</div>
-</section>
+}</pre>
+        </div>
 
-<section class="sec" id="reels">
-<div class="lab">03 The reels</div>
-<div class="body">
-<h2>Three sizzle reels. No footage.</h2>
-<p>Made for Demons, a test brand with a crew of mascots. Each reel is one JSON file cut to a 120&nbsp;BPM beat: kinetic type, colour wipes, bobbing characters, ticking counters.</p>
-<figure class="plate"><div class="pl-h"><span class="chip">Fig. 01</span><span class="t">Demons · three sizes</span></div><div class="reels">
-<div class="tall"><video class="media" src="media/demons-summon-reel.mp4" poster="media/demons-summon-reel.jpg" muted loop playsinline preload="none" aria-label="Reel, 12 seconds: the words Your brand’s background crew slam in one per beat, then four mascots get a shot each on coloured grounds, ending on the Demons logo."></video><span class="sub">A · Reel 1080×1920 · 12 s</span></div>
-<div><video class="media" src="media/demons-keeper-square.mp4" poster="media/demons-keeper-square.jpg" muted loop playsinline preload="none" aria-label="Square, 10 seconds: a mascot named Keeper sits beside a scanner while four ad cards ride through. Two get their button colour fixed and stamped."></video><span class="sub">B · Square 1080×1080 · 10 s</span></div>
-<div class="wide"><video class="media" src="media/demons-tally-landscape.mp4" poster="media/demons-tally-landscape.jpg" muted loop playsinline preload="none" aria-label="Landscape, 9 seconds: counters roll up to 12,480, 96% and 4,200, then a bar chart grows next to a mascot named Tally."></video><span class="sub">C · Landscape 1920×1080 · 9 s</span></div>
-</div><figcaption class="cap">Rendered on a 2-core server in about 11 seconds each. 1.3 to 1.9&nbsp;MB.</figcaption></figure>
-<div class="rows"><div class="row"><div class="k">Beat cuts</div><div class="v"><span>Shots, wipes and word slams land on every half second.</span></div></div><div class="row"><div class="k">Real CSS</div><div class="v"><span>The conveyor and the counters are HTML with <code>@keyframes</code>, driven by the scene’s clock.</span></div></div><div class="row"><div class="k">Brand rules</div><div class="v"><span>No mascot on its own colour. Three at most. Caps only on stickers. The validator checks contrast on every shot.</span></div></div></div>
-</div>
-</section>
+        <div class="pane">
+          <div class="pane-head">
+            <strong id="stage-out-name">demons-summon-reel.mp4</strong>
+            <span id="stage-out-dim">1080×1920 · 12 s</span>
+          </div>
+          <div class="stage-body">
+            <div class="stage-frame" id="stage-frame" data-aspect="reel">
+              <video id="stage-video" src="media/demons-summon-reel.mp4" poster="media/demons-summon-reel.jpg" muted loop playsinline preload="metadata" aria-label="Rendered Optical reel specimen"></video>
+              <button type="button" class="play-btn" data-video-toggle="stage-video" aria-pressed="false" aria-label="Pause preview video">Pause</button>
+            </div>
+          </div>
+          <div class="pane-foot">
+            <span id="stage-out-note">Cut to 120 BPM · JSON + CSS @keyframes</span>
+            <span>PNG · GIF · MP4 · SVG · PDF</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
 
-<section class="sec" id="formats">
-<div class="lab">04 Formats</div>
-<div class="body">
-<h2>One scene, every format.</h2>
-<p>Stills, loops, video and print come from the same file. Change a word once and every version follows.</p>
-<div class="rows"><div class="row"><div class="k">Stills</div><div class="v"><span>PNG, JPEG, WebP, SVG</span></div></div><div class="row"><div class="k">Loops</div><div class="v"><span>GIF, APNG, animated WebP</span></div></div><div class="row"><div class="k">Video</div><div class="v"><span>MP4 and WebM, with music and fades</span></div></div><div class="row"><div class="k">Print</div><div class="v"><span>PDF, one page per size. Typst for long documents.</span></div></div><div class="row"><div class="k">Sizes</div><div class="v"><span>24 presets, from story and square to leaderboard ads and letter pages.</span></div></div><div class="row"><div class="k">Media in</div><div class="v"><span>Video with trim, speed and loop. Images. Music.</span><span>Canvas, WebGL and WebGPU drawing for anything else.</span></div></div></div>
-</div>
-</section>
+  <!-- 01 PURPOSE -->
+  <section class="doc-section" id="purpose">
+    <div class="rail">
+      <span class="num">01</span>
+      <span>Purpose</span>
+    </div>
+    <div class="content">
+      <h2>Deterministic brand rendering for code and agents.</h2>
+      <p>Software and language models can write copy and drive workflows, yet brand output still bottlenecks on manual resizing, unpredictable image generators, or slow headless browsers. Optical provides a fast, deterministic rendering layer governed by your brand tokens.</p>
 
-<section class="sec" id="speed">
-<div class="lab">05 Speed</div>
-<div class="body">
-<h2>Fast enough to try ten versions.</h2>
-<p>An agent learns by looking, so looking has to be cheap. Measured on a small 2-core server:</p>
-<div class="rows"><div class="row"><div class="k">Share card</div><div class="v"><span>12 ms</span></div></div><div class="row"><div class="k">Square JPEG</div><div class="v"><span>33 ms</span></div></div><div class="row"><div class="k">2-second GIF</div><div class="v"><span>144 ms</span></div></div><div class="row"><div class="k">5-second square MP4</div><div class="v"><span>0.84 s</span></div></div><div class="row"><div class="k">6-second story MP4</div><div class="v"><span>1.6 s</span></div></div><div class="row"><div class="k">Same request again</div><div class="v"><span>Under 1 ms, from cache</span></div></div></div>
-<h2 style="margin-top:3.5rem">Why it’s cheap to run.</h2>
-<p>Most of a brand video doesn’t move. A logo sits still for two seconds. A headline holds. So Optical only draws what changed.</p>
-<figure class="plate"><div class="pl-h"><span class="chip">Fig. 02</span><span class="t">Frame reuse</span></div><div class="scroll"><svg viewBox="0 0 640 210" role="img" aria-label="Twelve frames in a row. Frames 1, 2, 3, 9 and 10 are drawn. Frames 4 to 8 repeat frame 3, and 11 and 12 repeat frame 10, so they are reused instead of drawn." style="background:var(--color-bg-page)">
-<g font-family="Paper Mono, ui-monospace, monospace" font-size="12">
-<text x="24" y="38" fill="var(--color-text-tertiary)">12 frames · 5 drawn · 7 reused</text>
-<g fill="none" stroke-width="1.5">
-<rect x="24" y="64" width="40" height="56" stroke="var(--color-text-primary)"/><rect x="74" y="64" width="40" height="56" stroke="var(--color-text-primary)"/><rect x="124" y="64" width="40" height="56" stroke="var(--color-text-primary)"/>
-<rect x="174" y="64" width="40" height="56" stroke="var(--color-border)" stroke-dasharray="3 3"/><rect x="224" y="64" width="40" height="56" stroke="var(--color-border)" stroke-dasharray="3 3"/><rect x="274" y="64" width="40" height="56" stroke="var(--color-border)" stroke-dasharray="3 3"/><rect x="324" y="64" width="40" height="56" stroke="var(--color-border)" stroke-dasharray="3 3"/><rect x="374" y="64" width="40" height="56" stroke="var(--color-border)" stroke-dasharray="3 3"/>
-<rect x="424" y="64" width="40" height="56" stroke="var(--color-text-primary)"/><rect x="474" y="64" width="40" height="56" stroke="var(--color-text-primary)"/>
-<rect x="524" y="64" width="40" height="56" stroke="var(--color-border)" stroke-dasharray="3 3"/><rect x="574" y="64" width="40" height="56" stroke="var(--color-border)" stroke-dasharray="3 3"/>
-</g>
-<g fill="var(--color-text-tertiary)" text-anchor="middle"><text x="44" y="138">1</text><text x="94" y="138">2</text><text x="144" y="138">3</text><text x="194" y="138">4</text><text x="244" y="138">5</text><text x="294" y="138">6</text><text x="344" y="138">7</text><text x="394" y="138">8</text><text x="444" y="138">9</text><text x="494" y="138">10</text><text x="544" y="138">11</text><text x="594" y="138">12</text></g>
-<path d="M144 150 C 144 172, 194 172, 194 160 M144 150 C 144 182, 394 182, 394 160" fill="none" stroke="var(--color-ink)" stroke-width="2" stroke-linecap="round"/>
-<path d="M494 150 C 494 172, 594 172, 594 160 M494 150 C 494 166, 544 166, 544 160" fill="none" stroke="var(--color-ink)" stroke-width="2" stroke-linecap="round"/>
-<text x="24" y="200" fill="var(--color-text-primary)">Solid: drawn</text><text x="170" y="200" fill="var(--color-text-tertiary)">Dashed: same pixels as the last drawn frame</text>
-</g>
-</svg></div><figcaption class="cap">A typical brand clip draws a quarter of its frames. The rest are copies.</figcaption></figure>
-<div class="rows"><div class="row"><div class="k">Frame reuse</div><div class="v"><span>Each frame gets a fingerprint before it’s drawn. Same fingerprint, same pixels, no work.</span></div></div><div class="row"><div class="k">Video in the encoder</div><div class="v"><span>Background footage is scaled and zoomed by ffmpeg, under a see-through overlay. That alone cut one render’s CPU by 88%.</span></div></div><div class="row"><div class="k">Drafts</div><div class="v"><span>Preview at half size as a contact sheet. Render the finals once.</span></div></div><div class="row"><div class="k">The last tune-up</div><div class="v"><span>28% faster, 32% less server CPU, files 2% smaller.</span></div></div></div>
-</div>
-</section>
+      <table class="spec-table">
+        <thead>
+          <tr>
+            <th>Existing approach</th>
+            <th>Limitation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th>Manual design tools</th>
+            <td>Every launch is rebuilt across stories, squares, share cards, GIFs, and PDFs. When one headline changes, every format must be re-exported by hand.</td>
+          </tr>
+          <tr>
+            <th>Generative image models</th>
+            <td>Typography distorts, colours drift off palette, and identical inputs do not guarantee identical pixels. Cannot emit vectors, print PDFs, or frame-accurate video.</td>
+          </tr>
+          <tr>
+            <th>Headless browsers</th>
+            <td>Booting Chromium per render consumes seconds and server memory—too slow and expensive for an agent loop that previews and refines ten drafts.</td>
+          </tr>
+        </tbody>
+      </table>
 
-<section class="sec" id="where">
-<div class="lab">06 Device or server</div>
-<div class="body">
-<h2>Their device when it can. Your server when it should.</h2>
-<p>The same scene renders in the browser with WebAssembly and WebCodecs, or on Node with ffmpeg. Same pixels either way, so you pick by cost, not by look.</p>
-<figure class="plate"><div class="pl-h"><span class="chip">Fig. 03</span><span class="t">Where a render runs</span></div><div class="scroll"><svg viewBox="0 0 640 220" role="img" aria-label="A scene goes to a check: can this device handle it? If yes, it renders on the device with WebAssembly and WebCodecs. If no, or if the device fails, it renders on the server with Node and ffmpeg. Both produce the same file." style="background:var(--color-bg-page)">
-<g font-family="Paper Mono, ui-monospace, monospace" font-size="12">
-<rect x="20" y="88" width="96" height="44" fill="none" stroke="var(--color-text-primary)"/><text x="68" y="114" fill="var(--color-text-primary)" text-anchor="middle">Scene</text>
-<rect x="166" y="80" width="150" height="60" fill="none" stroke="var(--color-border)" stroke-dasharray="3 3"/><text x="241" y="106" fill="var(--color-text-primary)" text-anchor="middle">Fits this</text><text x="241" y="122" fill="var(--color-text-primary)" text-anchor="middle">device?</text>
-<rect x="376" y="24" width="150" height="52" fill="none" stroke="var(--color-text-primary)"/><text x="451" y="46" fill="var(--color-text-primary)" text-anchor="middle">Device</text><text x="451" y="64" fill="var(--color-text-tertiary)" text-anchor="middle">WASM · WebCodecs</text>
-<rect x="376" y="144" width="150" height="52" fill="none" stroke="var(--color-text-primary)"/><text x="451" y="166" fill="var(--color-text-primary)" text-anchor="middle">Server</text><text x="451" y="184" fill="var(--color-text-tertiary)" text-anchor="middle">Node · ffmpeg</text>
-<rect x="566" y="88" width="56" height="44" fill="none" stroke="var(--color-text-primary)"/><text x="594" y="114" fill="var(--color-text-primary)" text-anchor="middle">File</text>
-<g fill="none" stroke="var(--color-text-secondary)" stroke-width="1.25"><path d="M116 110 H 166"/><path d="M316 100 C 346 100, 346 50, 376 50"/><path d="M316 120 C 346 120, 346 170, 376 170"/><path d="M526 50 C 548 50, 548 100, 566 104"/><path d="M526 170 C 548 170, 548 120, 566 116"/></g>
-<text x="330" y="66" fill="var(--color-text-tertiary)">yes</text><text x="330" y="166" fill="var(--color-text-tertiary)">no</text>
-<path d="M451 76 C 432 104, 432 116, 451 144" fill="none" stroke="var(--color-ink)" stroke-width="2" stroke-linecap="round"/><path d="M443 138 L 451 144 L 457 136" fill="none" stroke="var(--color-ink)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-<text x="426" y="114" fill="var(--color-ink)" text-anchor="end">failed</text>
-</g>
-</svg></div><figcaption class="cap">Small jobs stay on the visitor’s machine. Big ones come to you.</figcaption></figure>
-<div class="rows"><div class="row"><div class="k">Device</div><div class="v"><span>Stills, GIFs and short clips the browser can encode, under a size budget. Costs you nothing.</span></div></div><div class="row"><div class="k">Server</div><div class="v"><span>Long video, missing codecs, agents and scripts. Runs on Vercel or any Node box.</span></div></div><div class="row"><div class="k">Fallback</div><div class="v"><span>If the device can’t finish, the server picks it up. The person waiting never knows.</span></div></div><div class="row"><div class="k">Long video</div><div class="v"><span>Split into chunks, render them in parallel, join them in one pass.</span></div></div></div>
-</div>
-</section>
+      <div class="note-rule">
+        <strong>Why “Optical”:</strong> Before digital compositing, film titles and effects came off an optical printer. Its operator layered footage, mattes, and typography onto one finished negative, frame by frame, the same way every time. Same job, new machine.
+      </div>
+    </div>
+  </section>
 
-<section class="sec" id="agents">
-<div class="lab">07 For agents</div>
-<div class="body">
-<h2>Built for agents to drive.</h2>
-<p>Models are good at JSON and bad at pixels. So the agent writes the scene, Optical does the drawing, and every call hands back a picture the model can check.</p>
-<div class="rows"><div class="row"><div class="k">get_brand</div><div class="v"><span>Tokens, type styles, assets and sizes. Start here.</span></div></div><div class="row"><div class="k">preview</div><div class="v"><span>The whole timeline as one contact sheet. One image to look at, not a video.</span></div></div><div class="row"><div class="k">edit_scene</div><div class="v"><span>Small changes by layer id. No rewriting the scene to move a logo.</span></div></div><div class="row"><div class="k">render</div><div class="v"><span>Every format and size in one call.</span></div></div><div class="row"><div class="k">validate</div><div class="v"><span>Names the mistake and where it is: a token that doesn’t exist, timing that can’t happen, text you can’t read.</span></div></div></div>
-<figure class="plate"><div class="pl-h"><span class="chip">Code 02</span><span class="t">An edit · JSON</span></div><pre class="code">[
-  { "op": "set", "target": "headline", "path": "text", "value": "Meet the crew." },
-  { "op": "merge", "target": "logo", "value": { "enter": "pop" } },
-  { "op": "retime", "target": "logo", "start": 1.2 }
-]</pre></figure>
-<p>Plug it into Claude, Cursor or anything that speaks MCP with <code>optical mcp --brand brand.json</code>. Or call the same tools from your own code.</p>
-</div>
-</section>
+  <!-- 02 SPECIFICATION -->
+  <section class="doc-section" id="spec">
+    <div class="rail">
+      <span class="num">02</span>
+      <span>Specification</span>
+    </div>
+    <div class="content">
+      <h2>One scene file. Ten output formats.</h2>
+      <p>Define placement with relative positions and percentage widths rather than hard-coded pixels. Passing <code>formats: ["mp4", "gif", "png"]</code> and <code>sizes: ["instagram-story", "square", "og"]</code> returns nine reflowed assets from one call.</p>
 
-<section class="sec" id="tested">
-<div class="lab">08 Tested</div>
-<div class="body">
-<h2>Checked against Chrome on every pull request.</h2>
-<p>91 CSS cases render in Optical and in Chrome, then get compared pixel by pixel. The results post to the pull request.</p>
-<div class="rows"><div class="row"><div class="k">CSS</div><div class="v"><span>85 of 91 match.</span><span class="d">Not yet: 3D perspective, writing-mode, container queries, !important, full-turn rotations, list markers.</span></div></div><div class="row"><div class="k">Browser APIs</div><div class="v"><span>20 of 20.</span><span class="d">WebAssembly, WebCodecs (H.264, VP9, AV1), OffscreenCanvas, WebGL, WebGL2, WebGPU, audio mixing, workers.</span></div></div><div class="row"><div class="k">Cost</div><div class="v"><span>Free. GitHub’s standard runners and first-party actions only.</span></div></div></div>
-</div>
-</section>
+      <ol class="spec-steps">
+        <li>
+          <span class="step-idx">01</span>
+          <span class="step-title">Brand tokens</span>
+          <span class="step-desc">One <code>brand.json</code> supplies colours, font files, named text styles, logos, margins, and default easing via <code>$tokens</code>.</span>
+        </li>
+        <li>
+          <span class="step-idx">02</span>
+          <span class="step-title">Scene JSON</span>
+          <span class="step-desc">Stack text, images, video clips, shapes, real HTML/CSS, or Canvas/WebGL sources with declarative timing and motion.</span>
+        </li>
+        <li>
+          <span class="step-idx">03</span>
+          <span class="step-title">Rust layout</span>
+          <span class="step-desc">Takumi shapes text, auto-fits copy boxes, and composites frames natively in Node or via WebAssembly in the browser.</span>
+        </li>
+        <li>
+          <span class="step-idx">04</span>
+          <span class="step-title">Multi-format out</span>
+          <span class="step-desc">Emits stills, loops, audio-mixed video, vectors, and print PDFs—each keyed by a deterministic content hash.</span>
+        </li>
+      </ol>
 
-<section class="sec" id="try">
-<div class="lab">09 Try it</div>
-<div class="body">
-<h2>Render the reels yourself.</h2>
-<figure class="plate"><div class="pl-h"><span class="chip">Code 03</span><span class="t">Terminal</span></div><pre class="code">git clone https://github.com/reallygoodwork/optical
+      <table class="spec-table">
+        <thead>
+          <tr>
+            <th>Capability</th>
+            <th>Supported</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th>Stills &amp; vector</th>
+            <td>PNG, JPEG, WebP, SVG. Text box auto-fitting and programmatic layout inspection for overflow and orphans.</td>
+          </tr>
+          <tr>
+            <th>Loops &amp; video</th>
+            <td>GIF, APNG, animated WebP, MP4 (H.264), WebM (VP9). Source trim, speed, looping, Ken Burns zoom, and multi-track audio with fades.</td>
+          </tr>
+          <tr>
+            <th>Print &amp; documents</th>
+            <td>Single-page and multi-page PDF via <code>takumi-pdf</code>. Long-form documents via Typst with brand tokens injected into <code>sys.inputs</code>.</td>
+          </tr>
+          <tr>
+            <th>Size presets</th>
+            <td>24 named presets (story, reel, square, OG, slide, A4, letter, display ads) plus arbitrary <code>WIDTHxHEIGHT</code> dimensions.</td>
+          </tr>
+          <tr>
+            <th>Web &amp; pixel layers</th>
+            <td>HTML/CSS layers (Grid, <code>:has()</code>, <code>color-mix()</code>, <code>@keyframes</code> driven by scene time) and custom Canvas 2D, WebGL, or WebGPU sources.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 03 SPECIMENS -->
+  <section class="doc-section" id="reels">
+    <div class="rail">
+      <span class="num">03</span>
+      <span>Specimens</span>
+    </div>
+    <div class="content">
+      <h2>Three rendered reels. Zero video footage.</h2>
+      <p>Generated for Demons, a test brand with mascot SVGs and a 120&nbsp;BPM beat track. Each reel is one JSON scene exercising beat-locked cuts, CSS <code>@keyframes</code> conveyors, rolling counters, and automated contrast checks.</p>
+
+      <div class="reels-grid">
+        <div class="reel-item">
+          <div class="reel-frame">
+            <video id="reel-summon" src="media/demons-summon-reel.mp4" poster="media/demons-summon-reel.jpg" muted loop playsinline preload="none" aria-label="Reel, 12 seconds: kinetic type and four mascots cut on a 120 BPM beat, ending on the Demons logo."></video>
+            <button type="button" class="play-btn" data-video-toggle="reel-summon" aria-pressed="false" aria-label="Pause Summon the crew reel">Pause</button>
+          </div>
+          <div class="reel-cap">
+            <strong>A. Summon the crew</strong>
+            <span>1080×1920 · 12 s · 49 layers</span>
+          </div>
+        </div>
+
+        <div class="reel-item">
+          <div class="reel-frame">
+            <video id="reel-keeper" src="media/demons-keeper-square.mp4" poster="media/demons-keeper-square.jpg" muted loop playsinline preload="none" aria-label="Square, 10 seconds: Keeper inspects four HTML ad cards on a conveyor and fixes two button colours."></video>
+            <button type="button" class="play-btn" data-video-toggle="reel-keeper" aria-pressed="false" aria-label="Pause Keeper square reel">Pause</button>
+          </div>
+          <div class="reel-cap">
+            <strong>B. Keeper checks every asset</strong>
+            <span>1080×1080 · 10 s · CSS @keyframes</span>
+          </div>
+        </div>
+
+        <div class="reel-item wide">
+          <div class="reel-frame">
+            <video id="reel-tally" src="media/demons-tally-landscape.mp4" poster="media/demons-tally-landscape.jpg" muted loop playsinline preload="none" aria-label="Landscape, 9 seconds: rolling odometer counters and an animated bar chart beside Tally."></video>
+            <button type="button" class="play-btn" data-video-toggle="reel-tally" aria-pressed="false" aria-label="Pause Tally landscape reel">Pause</button>
+          </div>
+          <div class="reel-cap">
+            <strong>C. Tally’s numbers</strong>
+            <span>1920×1080 · 9 s · 1.3 MB MP4</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 PERFORMANCE & ROUTING -->
+  <section class="doc-section" id="performance">
+    <div class="rail">
+      <span class="num">04</span>
+      <span>Performance</span>
+    </div>
+    <div class="content">
+      <h2>Millisecond stills. Sub-second video.</h2>
+      <p>Warm benchmarks measured on Apple Silicon (M1 Max) with native Takumi and ffmpeg. Optical pipelines frame rasterization with encoding, deduplicates identical frames, composites full-frame background video directly inside ffmpeg, and holds settled tails without piping duplicate pixels.</p>
+
+      <table class="spec-table">
+        <thead>
+          <tr>
+            <th>Output</th>
+            <th>Dimensions</th>
+            <th class="num-col">Time</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th>OG share card (PNG)</th>
+            <td class="mono">1200×630</td>
+            <td class="num-col">12 ms</td>
+          </tr>
+          <tr>
+            <th>Quote card (JPEG)</th>
+            <td class="mono">1080×1080</td>
+            <td class="num-col">19 ms</td>
+          </tr>
+          <tr>
+            <th>Animated loop (GIF)</th>
+            <td class="mono">720×720 · 2 s</td>
+            <td class="num-col">46 ms</td>
+          </tr>
+          <tr>
+            <th>Print page (PDF)</th>
+            <td class="mono">1200×630 · 1 page</td>
+            <td class="num-col">73 ms</td>
+          </tr>
+          <tr>
+            <th>Contact sheet preview (PNG)</th>
+            <td class="mono">9 frames · video bg</td>
+            <td class="num-col">126 ms</td>
+          </tr>
+          <tr>
+            <th>Motion clip (MP4)</th>
+            <td class="mono">1080×1080 · 5 s · 30 fps</td>
+            <td class="num-col">244 ms</td>
+          </tr>
+          <tr>
+            <th>Story with video background (MP4)</th>
+            <td class="mono">1080×1920 · 6 s · 30 fps</td>
+            <td class="num-col">667 ms</td>
+          </tr>
+          <tr>
+            <th>Repeat request (memory cache)</th>
+            <td class="mono">Any format</td>
+            <td class="num-col">0.4 ms</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="diagrams">
+        <figure class="figure">
+          <div class="figure-head">
+            <strong>Fig. 01 — Frame deduplication &amp; static-tail hold</strong>
+            <span>Pipelined Rust + ffmpeg</span>
+          </div>
+          <div class="figure-svg">
+            <svg viewBox="0 0 640 206" role="img" aria-label="Twelve frames in sequence. Frames 1 to 3 and 9 to 10 are drawn in Rust. Duplicate frames 4 to 8 reuse frame 3, and settled tail frames 11 to 12 are held directly in ffmpeg without piping pixels.">
+              <g font-family="Paper Mono, ui-monospace, monospace" font-size="11">
+                <text x="24" y="30" fill="#707070">12 FRAMES · 5 DRAWN · 5 REUSED · 2 HELD IN ENCODER</text>
+                <g fill="none" stroke-width="1.25">
+                  <rect x="24" y="50" width="40" height="56" fill="#FFFFFF" stroke="#111111"/>
+                  <rect x="74" y="50" width="40" height="56" fill="#FFFFFF" stroke="#111111"/>
+                  <rect x="124" y="50" width="40" height="56" fill="#111111" stroke="#111111"/>
+                  <rect x="174" y="50" width="40" height="56" stroke="#B0B0B0" stroke-dasharray="3 3"/>
+                  <rect x="224" y="50" width="40" height="56" stroke="#B0B0B0" stroke-dasharray="3 3"/>
+                  <rect x="274" y="50" width="40" height="56" stroke="#B0B0B0" stroke-dasharray="3 3"/>
+                  <rect x="324" y="50" width="40" height="56" stroke="#B0B0B0" stroke-dasharray="3 3"/>
+                  <rect x="374" y="50" width="40" height="56" stroke="#B0B0B0" stroke-dasharray="3 3"/>
+                  <rect x="424" y="50" width="40" height="56" fill="#FFFFFF" stroke="#111111"/>
+                  <rect x="474" y="50" width="40" height="56" fill="#111111" stroke="#111111"/>
+                  <rect x="524" y="50" width="40" height="56" fill="#F2F2F2" stroke="#111111" stroke-dasharray="3 3"/>
+                  <rect x="574" y="50" width="40" height="56" fill="#F2F2F2" stroke="#111111" stroke-dasharray="3 3"/>
+                </g>
+                <g fill="#707070" text-anchor="middle">
+                  <text x="44" y="124">1</text><text x="94" y="124">2</text><text x="144" y="124" fill="#111111">3</text>
+                  <text x="194" y="124">4</text><text x="244" y="124">5</text><text x="294" y="124">6</text>
+                  <text x="344" y="124">7</text><text x="394" y="124">8</text><text x="444" y="124">9</text>
+                  <text x="494" y="124" fill="#111111">10</text><text x="544" y="124" fill="#111111">11</text><text x="594" y="124" fill="#111111">12</text>
+                </g>
+                <path d="M144 134 C 144 158, 194 158, 194 146 M144 134 C 144 168, 394 168, 394 146" fill="none" stroke="#8A8A8A" stroke-width="1.25"/>
+                <path d="M494 134 C 494 158, 544 158, 544 146 M494 134 C 494 166, 594 166, 594 146" fill="none" stroke="#111111" stroke-width="1.5"/>
+                <text x="24" y="190" fill="#111111">Solid: drawn in Rust</text>
+                <text x="200" y="190" fill="#707070">Light dashed: reused</text>
+                <text x="380" y="190" fill="#111111">Dark dashed: held in ffmpeg</text>
+              </g>
+            </svg>
+          </div>
+          <figcaption>Most brand video holds still after entrances settle. Optical skips duplicate frames and stops piping RGBA once the final pose lands.</figcaption>
+        </figure>
+
+        <figure class="figure">
+          <div class="figure-head">
+            <strong>Fig. 02 — Device-first execution routing</strong>
+            <span>Browser WASM + Node fallback</span>
+          </div>
+          <div class="figure-svg">
+            <svg viewBox="0 0 640 206" role="img" aria-label="A scene is checked against a device work budget. Jobs within budget render in the browser via WebAssembly and WebCodecs at zero server cost; larger jobs or fallbacks route to Node and ffmpeg. Both emit identical pixels.">
+              <g font-family="Paper Mono, ui-monospace, monospace" font-size="11">
+                <rect x="20" y="80" width="92" height="44" fill="#FFFFFF" stroke="#111111" stroke-width="1.25"/>
+                <text x="66" y="106" fill="#111111" text-anchor="middle">Scene</text>
+
+                <rect x="160" y="72" width="148" height="60" fill="#F7F7F7" stroke="#707070" stroke-dasharray="4 3" stroke-width="1.25"/>
+                <text x="234" y="98" fill="#111111" text-anchor="middle">Fits device</text>
+                <text x="234" y="114" fill="#707070" text-anchor="middle">budget?</text>
+
+                <rect x="368" y="20" width="154" height="52" fill="#FFFFFF" stroke="#111111" stroke-width="1.25"/>
+                <text x="445" y="42" fill="#111111" text-anchor="middle">User’s device</text>
+                <text x="445" y="59" fill="#707070" text-anchor="middle">WASM · WebCodecs</text>
+
+                <rect x="368" y="134" width="154" height="52" fill="#FFFFFF" stroke="#111111" stroke-width="1.25"/>
+                <text x="445" y="156" fill="#111111" text-anchor="middle">Your server</text>
+                <text x="445" y="173" fill="#707070" text-anchor="middle">Node · ffmpeg</text>
+
+                <rect x="562" y="80" width="58" height="44" fill="#111111"/>
+                <text x="591" y="106" fill="#FFFFFF" text-anchor="middle">File</text>
+
+                <g fill="none" stroke="#111111" stroke-width="1.25">
+                  <path d="M112 102 H 160"/>
+                  <path d="M308 92 C 338 92, 338 46, 368 46"/>
+                  <path d="M308 112 C 338 112, 338 160, 368 160"/>
+                  <path d="M522 46 C 544 46, 544 94, 562 98"/>
+                  <path d="M522 160 C 544 160, 544 110, 562 106"/>
+                </g>
+                <text x="326" y="61" fill="#111111">yes</text>
+                <text x="326" y="156" fill="#707070">no</text>
+
+                <path d="M445 72 C 426 98, 426 108, 445 134" fill="none" stroke="#707070" stroke-width="1.25" stroke-dasharray="3 3"/>
+                <path d="M439 128 L 445 134 L 451 127" fill="none" stroke="#707070" stroke-width="1.25"/>
+                <text x="421" y="106" fill="#707070" text-anchor="end">fallback</text>
+              </g>
+            </svg>
+          </div>
+          <figcaption>Stills, GIFs, and short clips render client-side at zero compute cost. Long renders, missing codecs, and agent jobs route to Node or parallel chunks.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 AGENTS & MCP -->
+  <section class="doc-section" id="agents">
+    <div class="rail">
+      <span class="num">05</span>
+      <span>Agents &amp; MCP</span>
+    </div>
+    <div class="content">
+      <h2>Structured JSON in. Contact sheet out.</h2>
+      <p>Models write JSON reliably and judge images well. Expose your brand studio over MCP with <code>optical mcp --brand brand.json</code> or call the same five tools directly from your application.</p>
+
+      <table class="spec-table">
+        <thead>
+          <tr>
+            <th>Tool</th>
+            <th>Behaviour</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th class="mono-key">get_brand</th>
+            <td>Returns tokens, text styles, assets, size presets, and the scene authoring guide.</td>
+          </tr>
+          <tr>
+            <th class="mono-key">preview</th>
+            <td>Renders the timeline into one low-resolution PNG contact sheet with timestamps for visual inspection.</td>
+          </tr>
+          <tr>
+            <th class="mono-key">validate</th>
+            <td>Checks schema, unknown tokens, timing errors, unreachable media, and WCAG text contrast without rendering.</td>
+          </tr>
+          <tr>
+            <th class="mono-key">edit_scene</th>
+            <td>Applies targeted operations by layer ID (<code>set</code>, <code>merge</code>, <code>retime</code>, <code>move</code>, <code>add</code>, <code>remove</code>) without rewriting the scene.</td>
+          </tr>
+          <tr>
+            <th class="mono-key">render</th>
+            <td>Outputs every requested format and size in one call, returning file paths and an inline image.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="code-box">
+        <div class="pane-head">
+          <strong>edit_scene · operations</strong>
+          <span>Pure JSON patch by layer id</span>
+        </div>
+<pre class="code">[
+  { <span class="k">"op"</span>: "set",    <span class="k">"target"</span>: "headline", <span class="k">"path"</span>: "text", <span class="k">"value"</span>: "Meet the crew." },
+  { <span class="k">"op"</span>: "merge",  <span class="k">"target"</span>: "logo",     <span class="k">"value"</span>: { <span class="k">"enter"</span>: "pop" } },
+  { <span class="k">"op"</span>: "retime", <span class="k">"target"</span>: "logo",     <span class="k">"start"</span>: 1.2 }
+]</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- 06 VERIFICATION -->
+  <section class="doc-section" id="verification">
+    <div class="rail">
+      <span class="num">06</span>
+      <span>Verification</span>
+    </div>
+    <div class="content">
+      <h2>Diffed against Chrome on every pull request.</h2>
+      <p>Automated visual checks run across native Rust, browser WebAssembly, and Chromium before changes merge.</p>
+
+      <table class="spec-table">
+        <tbody>
+          <tr>
+            <th>CSS conformance</th>
+            <td>Grid, flexbox, <code>:has()</code>, <code>color-mix()</code>, filters, masks, and <code>@keyframes</code> compared pixel-by-pixel against Chrome.</td>
+            <td class="num-col">85 / 91</td>
+          </tr>
+          <tr>
+            <th>Browser APIs</th>
+            <td>WebAssembly, WebCodecs (H.264, VP9, AV1), OffscreenCanvas, WebGL, WebGL2, WebGPU, audio mixing, and Web Workers.</td>
+            <td class="num-col">20 / 20</td>
+          </tr>
+          <tr>
+            <th>WASM ↔ Native parity</th>
+            <td>Identical scenes rendered on device and server are diffed to confirm routing never changes visual output.</td>
+            <td class="num-col">&lt; 0.1% diff</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 07 INSTALL -->
+  <section class="doc-section" id="install">
+    <div class="rail">
+      <span class="num">07</span>
+      <span>Install</span>
+    </div>
+    <div class="content">
+      <h2>Start in 30 seconds.</h2>
+      <p>Requires Node 20+ (and <code>ffmpeg</code> for server-side video). Distributed directly from GitHub under the MIT license.</p>
+
+      <div class="code-box">
+        <div class="code-box-head">
+          <div class="tabs" role="tablist" aria-label="Quick start examples">
+            <button type="button" class="tab" role="tab" aria-selected="true" data-qs="ts">TypeScript</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" data-qs="mcp">MCP Server</button>
+            <button type="button" class="tab" role="tab" aria-selected="false" data-qs="demo">Local Demo</button>
+          </div>
+          <button type="button" class="copy-btn" id="qs-copy-btn" data-copy="" aria-label="Copy current code snippet">Copy</button>
+        </div>
+
+<pre class="code qs-panel" id="qs-panel-ts"><span class="k">import</span> {
+  createNodeStudio,
+  loadBrand,
+} <span class="k">from</span> "@reallygoodwork/optical/node";
+
+<span class="k">const</span> studio = createNodeStudio({
+  brand: <span class="k">await</span> loadBrand("brand.json"),
+});
+
+<span class="c">// 12 ms PNG + sub-second MP4 from one template</span>
+<span class="k">const</span> card = <span class="k">await</span> studio.render({
+  template: "quote-card",
+  props: { quote: "The brand makes the assets now." },
+});
+<span class="k">const</span> clip = <span class="k">await</span> studio.render(card.scene, {
+  format: "mp4",
+});</pre>
+
+<pre class="code qs-panel" id="qs-panel-mcp" hidden><span class="c"># Connect to Claude Desktop, Cursor, or any MCP host</span>
+npx optical mcp --brand ./brand.json --out ./optical-out
+
+<span class="c"># Or render directly from the command line</span>
+npx optical render quote-card \
+  --brand ./brand.json \
+  --props '{"quote":"Hello from Optical"}' \
+  --format mp4 -o quote.mp4</pre>
+
+<pre class="code qs-panel" id="qs-panel-demo" hidden>git clone https://github.com/reallygoodwork/optical
 cd optical
 npm install
-npm run demons   <i># renders the three reels into examples/demons/videos</i></pre></figure>
-<p>Node 20 and ffmpeg. To use it in your own project, install it straight from GitHub: <code>npm install github:reallygoodwork/optical</code>. The README covers the rest. <a class="br" href="https://github.com/reallygoodwork/optical">Get the code</a></p>
-</div>
-</section>
+npm run demons   <span class="c"># renders all 3 Demons reels locally</span></pre>
+      </div>
 
-<section class="sec" id="about">
-<div class="lab">10 Studio</div>
-<div class="body">
-<p class="statement" style="margin:0">Made by Really Good Work Inc.</p>
-<div class="rows"><div class="row"><div class="k">Why “Optical”</div><div class="v"><span>Before computers, film titles and effects came off an optical printer. Its operator layered footage, mattes and type into one finished negative, frame by frame, the same way every time. Same job, new machine.</span></div></div><div class="row"><div class="k">Built on</div><div class="v"><span><a class="br" href="https://takumi.kane.tw">Takumi</a> for drawing, <a class="br" href="https://mediabunny.dev">Mediabunny</a> for video in the browser, ffmpeg on the server.</span></div></div><div class="row"><div class="k">Website</div><div class="v"><span><a class="br" href="https://reallygood.work">reallygood.work</a></span></div></div><div class="row"><div class="k">X</div><div class="v"><span><a class="br" href="https://x.com/reallygoodwork">@reallygoodwork</a></span></div></div><div class="row"><div class="k">Code</div><div class="v"><span><a class="br" href="https://github.com/reallygoodwork/optical">github.com/reallygoodwork/optical</a></span></div></div><div class="row"><div class="k">License</div><div class="v"><span>MIT. Use it for anything.</span><span>Just keep the credit.</span><span><a class="br" href="https://github.com/reallygoodwork/optical/blob/main/LICENSE">Read it</a></span></div></div></div>
-<a class="mark" href="https://reallygood.work">Really Good Work Inc.</a>
-</div>
-</section>
+      <div class="action-row">
+        <a class="btn btn-solid" href="https://github.com/reallygoodwork/optical">View repository on GitHub</a>
+        <a class="btn btn-outline" href="https://github.com/reallygoodwork/optical#readme">Read full documentation</a>
+      </div>
+    </div>
+  </section>
 </main>
-<footer><div>© 2026 Drew Minns, Really Good Work Inc.</div><div class="body"><span>Optical</span><span>MIT License · Set in Paper Mono</span></div></footer>
-</div>
-</div>
+
+<footer class="page">
+  <div class="footer-row">
+    <span>Optical — A project by Really Good Work Inc. Built on <a href="https://takumi.kane.tw" style="text-decoration:underline;text-underline-offset:3px">Takumi</a>, <a href="https://mediabunny.dev" style="text-decoration:underline;text-underline-offset:3px">Mediabunny</a>, and ffmpeg.</span>
+    <div class="footer-links">
+      <a href="https://reallygood.work">reallygood.work</a>
+      <a href="https://x.com/reallygoodwork">@reallygoodwork</a>
+      <a href="https://github.com/reallygoodwork/optical">GitHub</a>
+      <a href="https://github.com/reallygoodwork/optical/blob/main/LICENSE">MIT License</a>
+    </div>
+  </div>
+  <div class="footer-meta">
+    <span>© 2026 Drew Minns, Really Good Work Inc.</span>
+    <span>Set in Inter &amp; Paper Mono</span>
+  </div>
+</footer>
+
+<div class="sr-only" role="status" aria-live="polite" id="live-status"></div>
+
 <script>
-// Play reels only while they're on screen. With reduced motion, show posters and controls instead.
 (function () {
-  var vids = document.querySelectorAll("video");
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches || !("IntersectionObserver" in window)) {
-    vids.forEach(function (v) { v.controls = true; });
-    return;
+  var reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var live = document.getElementById("live-status");
+
+  function announce(msg) {
+    if (!live) return;
+    live.textContent = "";
+    requestAnimationFrame(function () { live.textContent = msg; });
   }
-  var io = new IntersectionObserver(function (entries) {
-    entries.forEach(function (e) {
-      if (e.isIntersecting) { e.target.preload = "auto"; e.target.play().catch(function () {}); }
-      else e.target.pause();
+
+  // 1. Accessible Play/Pause controls + viewport-aware playback
+  var userPaused = new WeakSet();
+  var allVideos = Array.from(document.querySelectorAll("video"));
+
+  function syncToggle(video) {
+    var btn = document.querySelector('[data-video-toggle="' + video.id + '"]');
+    if (!btn) return;
+    var paused = video.paused;
+    btn.textContent = paused ? "Play" : "Pause";
+    btn.setAttribute("aria-pressed", String(!paused));
+    btn.setAttribute("aria-label", (paused ? "Play " : "Pause ") + (video.getAttribute("aria-label") || "video").slice(0, 40));
+  }
+
+  document.querySelectorAll("[data-video-toggle]").forEach(function (btn) {
+    var id = btn.getAttribute("data-video-toggle");
+    var v = document.getElementById(id);
+    if (!v) return;
+    btn.addEventListener("click", function () {
+      if (v.paused) {
+        userPaused.delete(v);
+        v.preload = "auto";
+        v.play().then(function () { syncToggle(v); }).catch(function () {});
+      } else {
+        userPaused.add(v);
+        v.pause();
+        syncToggle(v);
+      }
     });
-  }, { rootMargin: "200px" });
-  vids.forEach(function (v) { io.observe(v); });
+    v.addEventListener("play", function () { syncToggle(v); });
+    v.addEventListener("pause", function () { syncToggle(v); });
+    syncToggle(v);
+  });
+
+  if (!reducedMotion && "IntersectionObserver" in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        var v = e.target;
+        if (e.isIntersecting && !userPaused.has(v)) {
+          v.preload = "auto";
+          v.play().catch(function () {});
+        } else {
+          v.pause();
+        }
+      });
+    }, { rootMargin: "160px" });
+    allVideos.forEach(function (v) { io.observe(v); });
+  }
+
+  // 2. Specimen aspect switcher
+  var STAGES = {
+    reel: {
+      sizeLine: '  <span class="k">"size"</span>: "instagram-story",  <span class="c">// 1080×1920</span>',
+      name: "demons-summon-reel.mp4",
+      dim: "1080×1920 · 12 s",
+      note: "Cut to 120 BPM · JSON + CSS @keyframes",
+      src: "media/demons-summon-reel.mp4",
+      poster: "media/demons-summon-reel.jpg",
+      aspect: "reel"
+    },
+    square: {
+      sizeLine: '  <span class="k">"size"</span>: "square",  <span class="c">// 1080×1080</span>',
+      name: "demons-keeper-square.mp4",
+      dim: "1080×1080 · 10 s",
+      note: "HTML conveyor cards · Automated contrast checks",
+      src: "media/demons-keeper-square.mp4",
+      poster: "media/demons-keeper-square.jpg",
+      aspect: "square"
+    },
+    landscape: {
+      sizeLine: '  <span class="k">"size"</span>: "landscape",  <span class="c">// 1920×1080</span>',
+      name: "demons-tally-landscape.mp4",
+      dim: "1920×1080 · 9 s",
+      note: "Animated odometer counters · Growing bar chart",
+      src: "media/demons-tally-landscape.mp4",
+      poster: "media/demons-tally-landscape.jpg",
+      aspect: "landscape"
+    }
+  };
+
+  var stageTabs = Array.from(document.querySelectorAll("[data-stage]"));
+  var stageVideo = document.getElementById("stage-video");
+  var stageFrame = document.getElementById("stage-frame");
+  var stageSizeLine = document.getElementById("stage-size-line");
+  var stageOutName = document.getElementById("stage-out-name");
+  var stageOutDim = document.getElementById("stage-out-dim");
+  var stageOutNote = document.getElementById("stage-out-note");
+
+  function selectStage(key) {
+    var s = STAGES[key];
+    if (!s || !stageVideo) return;
+    stageTabs.forEach(function (t) {
+      t.setAttribute("aria-selected", String(t.getAttribute("data-stage") === key));
+    });
+    stageSizeLine.innerHTML = s.sizeLine;
+    stageOutName.textContent = s.name;
+    stageOutDim.textContent = s.dim;
+    stageOutNote.textContent = s.note;
+    stageFrame.setAttribute("data-aspect", s.aspect);
+    var wasPaused = userPaused.has(stageVideo);
+    stageVideo.poster = s.poster;
+    stageVideo.src = s.src;
+    stageVideo.load();
+    if (!reducedMotion && !wasPaused) {
+      stageVideo.play().catch(function () {});
+    } else {
+      syncToggle(stageVideo);
+    }
+  }
+
+  stageTabs.forEach(function (tab, idx) {
+    tab.addEventListener("click", function () { selectStage(tab.getAttribute("data-stage")); });
+    tab.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        var next = stageTabs[(idx + (e.key === "ArrowRight" ? 1 : -1) + stageTabs.length) % stageTabs.length];
+        next.focus();
+        selectStage(next.getAttribute("data-stage"));
+      }
+    });
+  });
+
+  // 3. Quick Start tabs + copy buttons
+  var qsTabs = Array.from(document.querySelectorAll("[data-qs]"));
+  var qsCopyBtn = document.getElementById("qs-copy-btn");
+
+  function activeQsText() {
+    var active = document.querySelector(".qs-panel:not([hidden])");
+    return active ? active.textContent.trim() : "";
+  }
+
+  function selectQs(key) {
+    qsTabs.forEach(function (t) {
+      var on = t.getAttribute("data-qs") === key;
+      t.setAttribute("aria-selected", String(on));
+      var panel = document.getElementById("qs-panel-" + t.getAttribute("data-qs"));
+      if (panel) panel.hidden = !on;
+    });
+    if (qsCopyBtn) qsCopyBtn.setAttribute("data-copy", activeQsText());
+  }
+
+  qsTabs.forEach(function (tab, idx) {
+    tab.addEventListener("click", function () { selectQs(tab.getAttribute("data-qs")); });
+    tab.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        var next = qsTabs[(idx + (e.key === "ArrowRight" ? 1 : -1) + qsTabs.length) % qsTabs.length];
+        next.focus();
+        selectQs(next.getAttribute("data-qs"));
+      }
+    });
+  });
+  if (qsCopyBtn) qsCopyBtn.setAttribute("data-copy", activeQsText());
+
+  document.querySelectorAll("[data-copy]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var text = btn.getAttribute("data-copy") || activeQsText();
+      if (!navigator.clipboard) return;
+      navigator.clipboard.writeText(text).then(function () {
+        var prev = btn.textContent;
+        btn.textContent = "Copied";
+        announce("Copied to clipboard");
+        setTimeout(function () { btn.textContent = prev; }, 1600);
+      }).catch(function () {});
+    });
+  });
+
+  var mobileNav = document.querySelector(".mobile-nav");
+  if (mobileNav) {
+    mobileNav.querySelectorAll("a").forEach(function (a) {
+      a.addEventListener("click", function () { mobileNav.open = false; });
+    });
+  }
 })();
 </script>
 </body>

@@ -140,7 +140,7 @@ export const statReel = defineTemplate({
         width: Math.round(size.width * 0.84),
         position: "center" as const,
         align: "center" as const,
-        start: last ? (i * dur) / steps : (i * dur) / steps,
+        start: (i * dur) / steps,
         ...(last ? {} : { end: ((i + 1) * dur) / steps }),
       };
     });

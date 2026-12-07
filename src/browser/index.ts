@@ -31,8 +31,10 @@ export class BrowserBackend implements Backend {
   private mbP: Promise<Mb> | null = null;
   private fontBytes: { family: string; data: Uint8Array; weight?: number; style?: "normal" | "italic" }[] = [];
   private inputs = new Map<string, Promise<any>>();
+  private sinks = new Map<string, Promise<any>>();
   private probes = new Map<string, Promise<MediaInfo>>();
   private pdfRenderer: Promise<any> | null = null;
+  private pdfFontCount = 0;
 
   constructor(private readonly o: BrowserBackendOptions = {}) {
     this.concurrency = o.concurrency ?? 2;
@@ -101,18 +103,23 @@ export class BrowserBackend implements Backend {
   async render(node: TNode, o: { width: number; height: number; format: "png" | "jpeg" | "webp" | "raw"; quality?: number; dpr?: number; images?: ImageBytes[]; css?: string[]; timeMs?: number }) {
     const { renderer } = await this.takumi;
     const dpr = o.dpr ?? 1;
-    return renderer.render(node as any, { width: Math.round(o.width * dpr), height: Math.round(o.height * dpr), format: o.format, quality: o.quality, devicePixelRatio: dpr, images: o.images, css: o.css, timeMs: o.timeMs } as any);
+    return renderer.render(node as any, { width: Math.round(o.width * dpr), height: Math.round(o.height * dpr), format: o.format, quality: o.quality, devicePixelRatio: dpr, images: o.images?.length ? o.images : undefined, css: o.css?.length ? o.css : undefined, timeMs: o.timeMs } as any);
   }
 
   async renderSvg(node: TNode, o: { width: number; height: number; images?: ImageBytes[]; css?: string[] }) {
     const { renderer } = await this.takumi;
-    return renderer.renderSvg(node as any, { width: o.width, height: o.height, images: o.images, css: o.css } as any);
+    return renderer.renderSvg(node as any, { width: o.width, height: o.height, images: o.images?.length ? o.images : undefined, css: o.css?.length ? o.css : undefined } as any);
   }
 
   async measure(node: TNode) {
     const { renderer } = await this.takumi;
     const m = await renderer.measure(node as any, {} as any);
     return { width: m.width, height: m.height };
+  }
+
+  async measureLayout(node: TNode, o: { width: number; height: number; images?: ImageBytes[]; css?: string[] }) {
+    const { renderer } = await this.takumi;
+    return (await renderer.measure(node as any, { width: o.width, height: o.height, images: o.images?.length ? o.images : undefined, css: o.css?.length ? o.css : undefined } as any)) as any;
   }
 
   async renderAnimation(frames: TNode[], o: { width: number; height: number; fps: number; durations?: number[]; format: "gif" | "apng" | "webp"; dpr?: number; quality?: number; images?: ImageBytes[]; css?: string[] }) {
@@ -122,8 +129,8 @@ export class BrowserBackend implements Backend {
       scenes: frames.map((node, i) => ({ node: node as any, durationMs: o.durations?.[i] ?? frameMs(i, o.fps) })),
       width: Math.round(o.width * dpr), height: Math.round(o.height * dpr), fps: o.fps, format: o.format, devicePixelRatio: dpr,
       ...(o.format === "webp" ? { quality: o.quality ?? 80 } : {}),
-      images: o.images,
-      css: o.css,
+      images: o.images?.length ? o.images : undefined,
+      css: o.css?.length ? o.css : undefined,
     } as any);
   }
 
@@ -135,17 +142,28 @@ export class BrowserBackend implements Backend {
         const bytes = await (await fetch(this.o.pdfWasm)).arrayBuffer();
         mod.initSync({ module: bytes });
       } else mod = await import("takumi-pdf");
-      const r = new mod.PdfRenderer();
-      for (const f of this.fontBytes) await r.registerFont({ name: f.family, data: f.data, weight: f.weight, style: f.style } as any);
-      return r;
+      return new mod.PdfRenderer();
     })();
     const r = await this.pdfRenderer;
-    const doc = {
+    if (this.pdfFontCount < this.fontBytes.length) {
+      const pending = this.fontBytes.slice(this.pdfFontCount);
+      this.pdfFontCount = this.fontBytes.length;
+      await Promise.all(pending.map((f) => r.registerFont({ name: f.family, data: f.data, weight: f.weight, style: f.style } as any)));
+    }
+    const common = {
+      images: o.images?.length ? o.images : undefined,
+      css: o.css?.length ? o.css : undefined,
+      metadata: o.title ? { title: o.title } : undefined,
+    };
+    if (pages.length === 1) {
+      return r.render(pages[0] as any, { viewport: { width: o.width, height: o.height }, ...common });
+    }
+    const doc: TNode = {
       type: "container",
       style: { display: "flex", flexDirection: "column" },
-      children: pages.map((p, i) => ({ ...p, style: { ...(p as any).style, ...(i < pages.length - 1 ? { breakAfter: "page" } : {}) } })),
+      children: pages.map((p, i) => ({ ...p, style: { ...(p as any).style, ...(i < pages.length - 1 ? { breakAfter: "page" } : {}) } }) as TNode),
     };
-    return r.render(doc, { size: { width: o.width, height: o.height }, margin: 0, images: o.images, css: o.css, metadata: o.title ? { title: o.title } : undefined });
+    return r.render(doc as any, { size: { width: o.width, height: o.height }, margin: 0, ...common });
   }
 
   private async sink(src: string, o: { width: number; height: number; fit: "cover" | "contain" | "fill" }) {
@@ -154,6 +172,18 @@ export class BrowserBackend implements Backend {
     const track = await input.getPrimaryVideoTrack();
     if (!track) throw new Error(`No video track in ${src}`);
     return new mb.CanvasSink(track, { width: o.width, height: o.height, fit: o.fit, alpha: o.fit === "contain", poolSize: 2 } as any);
+  }
+
+  private cachedSink(src: string, o: { width: number; height: number; fit: "cover" | "contain" | "fill" }) {
+    const key = `${src}|${o.width}x${o.height}|${o.fit}`;
+    let p = this.sinks.get(key);
+    if (!p) {
+      p = this.sink(src, o);
+      this.sinks.set(key, p);
+      if (this.sinks.size > 32) this.sinks.delete(this.sinks.keys().next().value!);
+      p.catch(() => this.sinks.delete(key));
+    }
+    return p;
   }
 
   async openVideo(src: string, o: VideoReadOptions): Promise<VideoReader> {
@@ -191,7 +221,7 @@ export class BrowserBackend implements Backend {
   }
 
   async videoFrameAt(src: string, time: number, o: { width: number; height: number; fit: "cover" | "contain" | "fill" }): Promise<RgbaImage | null> {
-    const sink = await this.sink(src, o);
+    const sink = await this.cachedSink(src, o);
     const c = await sink.getCanvas(time);
     return c ? canvasToRgba(c.canvas) : null;
   }
