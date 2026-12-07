@@ -102,6 +102,43 @@ export interface VideoSink {
   abort(): void;
 }
 
+/**
+ * A sink that takes compiled frames instead of pixels: the backend rasterises and encodes them
+ * itself, so frame buffers never enter the JS heap. Pictures are numbered by `pts` (frames from
+ * the start of the clip); a frame that repeats the previous picture is `hold`, which costs
+ * nothing in variable-frame-rate output.
+ */
+export interface NodeVideoSink {
+  frame(node: TNode, pts: number, timeMs: number): Promise<void>;
+  /** Hold the previous picture. `code`: emit it as a coded frame anyway (keeps the timeline dense). */
+  hold(pts: number, code?: boolean): Promise<void>;
+  /**
+   * Optional: composite this picture from separately cached layers (see `compileLayers`).
+   * `baseKey` and each layer's `key` identify raster content: equal keys reuse the raster.
+   */
+  layers?(frame: LayerFrame, pts: number, timeMs: number): Promise<void>;
+  /** `frames`: total frames in the clip (its end). */
+  finish(frames: number): Promise<Uint8Array>;
+  abort(): void;
+  /** How many frames the caller should keep in flight. */
+  readonly window: number;
+}
+
+export interface LayerFrame {
+  baseKey: string;
+  base: TNode;
+  layers: { key: string; node: TNode; path: number[]; x: number; y: number; scale: number; rotate: number; opacity: number }[];
+}
+
+export interface NodeVideoEncodeOptions extends VideoEncodeOptions {
+  /** Raster size before the crop to even dimensions (device px). */
+  renderWidth: number;
+  renderHeight: number;
+  dpr: number;
+  css: string[];
+  images: ImageBytes[];
+}
+
 export interface FontFaceInput {
   family: string;
   src: string;
@@ -138,6 +175,8 @@ export interface Backend {
   readonly supportsBaseVideo?: boolean;
   /** Encoder can hold the last piped frame until `duration` (VideoEncodeOptions.staticTail). */
   readonly supportsStaticTail?: boolean;
+  /** Optional: rasterise + encode compiled frames natively. Resolves null when it can't take this job. */
+  encodeNodeVideo?(opts: NodeVideoEncodeOptions): Promise<NodeVideoSink | null>;
   /** Can this backend encode this video format right now? */
   canEncode?(format: VideoFormat): Promise<boolean>;
 }

@@ -27,15 +27,15 @@ export interface NodeBackendOptions {
 
 export class NodeBackend implements Backend {
   readonly name = "node" as const;
-  readonly supportsBaseVideo = true;
-  readonly supportsStaticTail = true;
+  readonly supportsBaseVideo: boolean = true;
+  readonly supportsStaticTail: boolean = true;
   readonly concurrency: number;
   readonly renderer = new Renderer();
-  private ffmpeg: string;
+  readonly ffmpeg: string;
   private ffprobe: string;
   private probes = new Map<string, Promise<MediaInfo>>();
   private stills = new Map<string, Promise<RgbaImage | null>>();
-  private fontBytes: { family: string; data: Uint8Array; weight?: number; style?: "normal" | "italic" }[] = [];
+  protected fontBytes: { family: string; data: Uint8Array; weight?: number; style?: "normal" | "italic" }[] = [];
   private pdfRenderer: Promise<any> | null = null;
   private pdfFontCount = 0;
   private typstCompiler: any = null;
@@ -93,7 +93,7 @@ export class NodeBackend implements Backend {
     return p;
   }
 
-  async render(node: TNode, o: { width: number; height: number; format: "png" | "jpeg" | "webp" | "raw"; quality?: number; dpr?: number; images?: ImageBytes[]; css?: string[]; timeMs?: number; signal?: AbortSignal }) {
+  async render(node: TNode, o: { width: number; height: number; format: "png" | "jpeg" | "webp" | "raw"; quality?: number; dpr?: number; images?: ImageBytes[]; css?: string[]; timeMs?: number; signal?: AbortSignal }): Promise<Uint8Array> {
     const dpr = o.dpr ?? 1;
     return this.renderer.render(node as any, { width: Math.round(o.width * dpr), height: Math.round(o.height * dpr), format: o.format, quality: o.quality, devicePixelRatio: dpr, images: o.images?.length ? o.images : undefined, css: o.css?.length ? o.css : undefined, timeMs: o.timeMs, signal: o.signal } as any);
   }
@@ -293,6 +293,21 @@ export class NodeBackend implements Backend {
     };
   }
 
+  /** Lay audio clips under an encoded video without re-encoding the picture. */
+  async muxAudio(video: Uint8Array, o: { format: "mp4" | "webm"; duration: number; audio: AudioClip[] }): Promise<Uint8Array> {
+    if (!o.audio.length) return video;
+    const dir = await mkdtemp(join(tmpdir(), "optical-mux-"));
+    try {
+      const vin = join(dir, `v.${o.format}`), out = join(dir, `out.${o.format}`);
+      await writeFile(vin, video);
+      const audio = audioArgs(o.audio, o.duration);
+      await run(this.ffmpeg, ["-v", "error", "-y", "-i", vin, ...audio.inputs, "-filter_complex", audio.filter, "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", o.format === "mp4" ? "aac" : "libopus", "-b:a", o.format === "mp4" ? "192k" : "160k", ...(o.format === "mp4" ? ["-movflags", "+faststart"] : []), "-t", String(o.duration), out]);
+      return new Uint8Array(await readFile(out));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
   async typst(source: string, o: { inputs?: Record<string, string>; fontFiles?: Uint8Array[] }) {
     if (!this.typstCompiler) {
       let mod: any;
@@ -406,6 +421,16 @@ function baseInputArgs(b: BaseVideo, fps: number) {
 
 /** [1:v] → speed, fps, cover crop, scale, optional zoom, hold last frame → overlay [0:v] on top → [v] */
 function baseFilter(b: BaseVideo, w: number, h: number, fps: number, staticTail: boolean) {
+  const overlay = staticTail ? "overlay=format=yuv420:eof_action=repeat:shortest=0" : "overlay=format=yuv420:shortest=1";
+  return `[1:v]${baseChain(b, w, h, fps)}[bg];[bg][0:v]${overlay}[v]`;
+}
+
+/** ffmpeg arguments that decode a base video to `frames` raw yuv420p frames of w×h on stdout. */
+export function baseDecodeArgs(b: BaseVideo, w: number, h: number, fps: number, frames: number) {
+  return ["-v", "error", "-nostdin", ...baseInputArgs(b, fps), "-filter_complex", `[0:v]${baseChain(b, w, h, fps)},format=yuv420p[v]`, "-map", "[v]", "-frames:v", String(frames), "-f", "rawvideo", "-pix_fmt", "yuv420p", "pipe:1"];
+}
+
+function baseChain(b: BaseVideo, w: number, h: number, fps: number) {
   const f: string[] = [`setpts=(PTS-STARTPTS)/${b.speed}`, `fps=${fps}`];
   if (b.fit === "cover") f.push(`crop='min(iw,ih*${w}/${h})':'min(ih,iw*${h}/${w})'`);
   if (b.zoom?.length && !(b.zoom.length === 1 && b.zoom[0]![1] === 1)) {
@@ -416,8 +441,7 @@ function baseFilter(b: BaseVideo, w: number, h: number, fps: number, staticTail:
     f.push(`scale=w='${zw}':h='${zh}':eval=frame:flags=bilinear`, `crop=w=${w}:h=${h}:x='(${zw}-${w})/2':y='(${zh}-${h})/2'`);
   } else f.push(`scale=${w}:${h}:flags=bilinear`);
   f.push("setsar=1", "tpad=stop_mode=clone:stop=-1");
-  const overlay = staticTail ? "overlay=format=yuv420:eof_action=repeat:shortest=0" : "overlay=format=yuv420:shortest=1";
-  return `[1:v]${f.join(",")}[bg];[bg][0:v]${overlay}[v]`;
+  return f.join(",");
 }
 
 /** Piecewise-linear zoom as an ffmpeg expression of frame time `t` (scene seconds). */

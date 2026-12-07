@@ -1,0 +1,39 @@
+[package]
+name = "optical-engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native render + encode engine for Optical: Takumi raster, in-process H.264, MP4 muxing, memory governor."
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+takumi = { version = "=2.22.1", default-features = false, features = ["raster-backend", "woff2", "woff", "svg-source", "image-decoding", "rayon", "font-face"] }
+takumi-core = "=0.39.0"
+serde_json = { version = "1", features = ["raw_value"] }
+serde = { version = "1", features = ["derive"] }
+napi = { version = "3", default-features = false, features = ["napi8"] }
+napi-derive = "3"
+rayon = "1"
+parking_lot = "0.12"
+mimalloc = "0.1.52"
+
+libloading = { version = "0.8", optional = true }
+openh264 = { version = "0.9", default-features = false, features = ["source"] }
+
+[build-dependencies]
+napi-build = "2"
+bindgen = { version = "0.72", optional = true }
+
+[features]
+# x264 (GPL-2.0, linked from the system's libx264) gives the best compression. Without it the
+# engine contains no GPL code and encodes with OpenH264 (BSD-2-Clause), compiled from source.
+default = ["x264"]
+x264 = ["dep:bindgen", "dep:libloading"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+opt-level = 3
