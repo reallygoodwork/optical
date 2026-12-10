@@ -53,13 +53,13 @@ export class BrowserBackend implements Backend {
 
   async registerFonts(faces: FontFaceInput[]) {
     const { renderer } = await this.takumi;
-    await Promise.all(
-      faces.map(async (f) => {
-        const data = await this.loadBytes(f.src);
-        this.fontBytes.push({ family: f.family, data, weight: f.weight, style: f.style });
-        await renderer.registerFont({ name: f.family, data, weight: f.weight, style: f.style } as any);
-      }),
-    );
+    // Fetch in parallel, register in declared order (fallback order must not depend on timing).
+    const loaded = await Promise.all(faces.map((f) => this.loadBytes(f.src)));
+    for (const [i, f] of faces.entries()) {
+      const data = loaded[i]!;
+      this.fontBytes.push({ family: f.family, data, weight: f.weight, style: f.style });
+      await renderer.registerFont({ name: f.family, data, weight: f.weight, style: f.style } as any);
+    }
   }
 
   async loadBytes(src: string): Promise<Uint8Array> {

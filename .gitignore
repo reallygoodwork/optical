@@ -10,3 +10,5 @@ test/browser/worker.js
 engine/target/
 engine/*.node
 bench/results/*.local.json
+/npm/
+/engine-artifacts/

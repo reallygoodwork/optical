@@ -72,6 +72,36 @@ jobs:
       - name: Speed thresholds
         run: node --import tsx bench/bench.ts --runs 3 --check bench/thresholds.json --stress 0 >> "$GITHUB_STEP_SUMMARY"
 
+  engines:
+    uses: ./.github/workflows/engines.yml
+    permissions:
+      contents: read
+
+  # The npm release, minus the publish: stage the platform packages from the engines just built,
+  # pack everything, install the tarballs into a scratch project and render with the native engine.
+  npm-package:
+    name: npm packages (pack + install + render)
+    needs: engines
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends ffmpeg
+      - run: npm ci
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: engine-*
+          path: engine-artifacts
+      - name: Stage, pack, install, render
+        env:
+          REQUIRE_ALL_ENGINES: "1"
+        run: bash scripts/npm/smoke.sh 0.0.0-ci.${{ github.run_number }}
+
   browser:
     name: Browser capabilities + CSS conformance
     runs-on: ubuntu-latest

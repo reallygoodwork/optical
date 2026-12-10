@@ -1,0 +1,6 @@
+[
+  { "name": "linux-x64-gnu", "os": "linux", "cpu": "x64", "libc": "glibc", "rust": "x86_64-unknown-linux-gnu", "lib": "liboptical_engine.so" },
+  { "name": "linux-arm64-gnu", "os": "linux", "cpu": "arm64", "libc": "glibc", "rust": "aarch64-unknown-linux-gnu", "lib": "liboptical_engine.so" },
+  { "name": "darwin-arm64", "os": "darwin", "cpu": "arm64", "rust": "aarch64-apple-darwin", "lib": "liboptical_engine.dylib" },
+  { "name": "darwin-x64", "os": "darwin", "cpu": "x64", "rust": "x86_64-apple-darwin", "lib": "liboptical_engine.dylib" }
+]
