@@ -1,7 +1,10 @@
+import { CompositionError } from "./backend.js";
 import type { Backend, ImageBytes, LayerFrame, NodeVideoSink } from "./backend.js";
-import { canCompositeLayers, compileFrame, compileLayers, frameSignature, measureNode, type LayerTagger, type RgbaImage, type TNode } from "./compile.js";
+import { compileFrame, frameSignature, measureNode, type LayerTagger, type RgbaImage, type TNode } from "./compile.js";
 import { buildLayoutReport, type LayoutReport } from "./layout.js";
 import { hashValue } from "./hash.js";
+import { planComposition, layerFrame, type CompositionPlan } from "./planner.js";
+import { liftCssMotion } from "./css-motion.js";
 import { settleTime } from "./motion.js";
 import { allLayers, parseBrand, prepare, type PreparedScene } from "./prepare.js";
 import { FORMATS, type Brand, type BrandInput, type Format, type Scene } from "./schema.js";
@@ -20,12 +23,13 @@ import {
   hasTimeCss,
   openVideoReaders,
   overlayScene,
+  planHolds,
   px,
   renderFramesPipelined,
   videoLocalTime,
 } from "./video.js";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.3.0";
 
 /** What to render: a full scene, or a template name with props. */
 export type RenderInput = Scene | { template: string; props?: Record<string, unknown>; size?: SizeInput; overrides?: Partial<Scene> };
@@ -42,6 +46,8 @@ export interface RenderOptions {
   size?: SizeInput;
   /** Override frame rate for video/animation. */
   fps?: number;
+  /** Allow variable-rate MP4/WebM holds (defaults on in the browser, off for Node/ffmpeg). */
+  variableFrameRate?: boolean;
   /** Render only frames [from, to) — for splitting long videos across workers. Video formats only. */
   frames?: [number, number];
   /** Skip the cache for this render. */
@@ -110,7 +116,7 @@ export class Studio {
   lastStats: { frames: number; rendered: number } = { frames: 0, rendered: 0 };
   /** Use encoder-side compositing for full-frame background videos when the scene allows it. */
   fastPaths = true;
-  /** Let backends that can composite cached layers (native) do so instead of rasterising whole frames. */
+  /** Use cached layers for eligible browser and native video renders. */
   compositor = true;
   private fontsReady: Promise<void> | null = null;
   private images = new Map<string, Promise<Uint8Array>>();
@@ -159,7 +165,11 @@ export class Studio {
     const format: Format = options.format ?? "png";
     if (!FORMATS.includes(format)) throw new Error(`Unknown format "${format}". Use one of ${FORMATS.join(", ")}`);
     const scene = this.scene(input, options.size);
-    const cacheKey = hashValue({ v: VERSION, scene, brand: this.brandHash, format, at: options.at, scale: options.scale, quality: options.quality, fps: options.fps, frames: options.frames });
+    const variableFrameRate = isVideoFormat(format) && (options.variableFrameRate ?? (this.backend.name === "browser"));
+    const cacheKey = hashValue({
+      v: VERSION, scene, brand: this.brandHash, format, at: options.at, scale: options.scale,
+      quality: options.quality, fps: options.fps, frames: options.frames, variableFrameRate: variableFrameRate || undefined,
+    });
 
     if (!options.fresh) {
       const hit = await this.cacheGet(cacheKey);
@@ -177,7 +187,7 @@ export class Studio {
     const stopSources = await this.startSources(ps, format === "pdf" || format === "svg" ? 1 : scale);
     try {
     if (isVideoFormat(format)) {
-      ({ data, frames } = await this.renderVideo(ps, format as "mp4" | "webm", images, scale, options));
+      ({ data, frames } = await this.renderVideo(ps, format as "mp4" | "webm", images, scale, { ...options, variableFrameRate }));
       duration = frames / ps.fps;
     } else if (isAnimFormat(format)) {
       ({ data, frames } = await this.renderAnimation(ps, format, images, scale, options));
@@ -424,14 +434,14 @@ export class Studio {
   }
 
   /** Pixels from every visible source layer at frame `f`. Sources run in order, one at a time. */
-  private async sourceFrames(ps: PreparedScene, t: number, f: number, scale: number) {
+  private async sourceFrames(ps: PreparedScene, t: number, f: number, scale: number, sink?: NodeVideoSink) {
     const out = new Map<string, RgbaImage | null>();
     for (const pl of ps.sources) {
       if (ps.duration > 0 && (t < pl.start || t >= pl.end)) continue;
       const l = pl.layer as Extract<typeof pl.layer, { type: "source" }>;
       const def = this.sources.get(l.source)!;
       const raw = await def.draw({ t, frame: f, fps: ps.fps, local: t - pl.start, width: px(pl.box!.w * scale), height: px(pl.box!.h * scale), props: l.props ?? {}, brand: this.brand });
-      out.set(pl.id, toRgba(raw as any));
+      if (!sink?.captureSource?.(pl.id, raw)) out.set(pl.id, toRgba(raw as any));
     }
     return out;
   }
@@ -463,23 +473,39 @@ export class Studio {
     const w = even(ps.width * scale), h = even(ps.height * scale);
     const [from, to] = this.frameRange(ps, o);
     const partial = from !== 0 || to !== ps.frames;
+    const original = ps;
+    if (this.compositor && this.fastPaths && hasTimeCss(ps.css)) ps = liftCssMotion(ps);
     if (this.backend.encodeNodeVideo) {
       const nb = this.backend.supportsBaseVideo && this.fastPaths ? baseVideoPlan(ps, from / ps.fps) : null;
+      const target = nb ? overlayScene(ps, nb.pl) : ps;
+      const composition = this.compositor ? planComposition(target, from, to, this.backend.name) : undefined;
       const sink = await this.backend.encodeNodeVideo({
+        composition, from, variableFrameRate: o.variableFrameRate,
         width: w, height: h, fps: ps.fps, format, quality: o.quality ?? 75, duration: (to - from) / ps.fps,
         audio: partial ? [] : audioPlanFor(ps), base: nb?.video, signal: o.signal,
         renderWidth: Math.round(ps.width * scale), renderHeight: Math.round(ps.height * scale), dpr: scale, css: ps.css, images,
       });
-      if (sink) return this.renderNodeVideo(nb ? overlayScene(ps, nb.pl) : ps, sink, scale, o, from, to);
+      if (sink) {
+        try {
+          return await this.renderNodeVideo(target, sink, scale, o, from, to, composition);
+        } catch (error) {
+          // Source callbacks can be stateful and cannot safely replay a partial job.
+          if (!(error instanceof CompositionError) || ps.sources.length || o.signal?.aborted) throw error;
+        }
+      }
+      if (this.backend.name === "browser") ps = original;
     }
     const base = this.backend.supportsBaseVideo && this.fastPaths ? baseVideoPlan(ps, from / ps.fps) : null;
     const framePs = base ? overlayScene(ps, base.pl) : ps;
-    const staticAfter = this.backend.supportsStaticTail && this.fastPaths ? computeStaticAfter(framePs) : null;
+    const variableFrameRate = !base && !!this.backend.supportsHolds && !!o.variableFrameRate;
+    const staticAfter = this.backend.supportsStaticTail && this.fastPaths && !variableFrameRate ? computeStaticAfter(framePs) : null;
     const stopFrame = staticAfter !== null ? Math.min(to, Math.max(from + 1, Math.ceil(staticAfter * ps.fps) + 1)) : to;
     const staticTail = stopFrame < to;
+    const canHold = this.backend.supportsHolds && this.fastPaths && (variableFrameRate || this.backend.name !== "browser");
+    const holds = canHold ? planHolds(framePs, from, stopFrame, variableFrameRate) : undefined;
     const sink = await this.backend.encodeVideo({
       width: w, height: h, fps: ps.fps, format, quality: o.quality ?? 75, duration: (to - from) / ps.fps,
-      audio: partial ? [] : audioPlanFor(ps), base: base?.video, staticTail, draft: scale <= 0.5, partial, signal: o.signal,
+      audio: partial ? [] : audioPlanFor(ps), base: base?.video, staticTail, holds, variableFrameRate, draft: scale <= 0.5, partial, signal: o.signal,
     });
     const srcW = Math.round(ps.width * scale), srcH = Math.round(ps.height * scale);
     const exactSize = srcW === w && srcH === h;
@@ -487,6 +513,7 @@ export class Studio {
       const { rendered } = await renderFramesPipelined(this.backend, framePs, {
         from,
         stopFrame,
+        holds,
         totalTo: to,
         scale,
         images,
@@ -504,13 +531,13 @@ export class Studio {
   }
 
   /** Native path: compiled frames go straight to the backend; duplicates become holds. */
-  private async renderNodeVideo(ps: PreparedScene, sink: NodeVideoSink, scale: number, o: RenderOptions, from: number, to: number) {
-    const readers = ps.videos.length ? openVideoReaders(this.backend, ps, scale) : null;
+  private async renderNodeVideo(ps: PreparedScene, sink: NodeVideoSink, scale: number, o: RenderOptions, from: number, to: number, plan?: CompositionPlan) {
+    const readers = ps.videos.length && !sink.ownsVideo ? openVideoReaders(this.backend, ps, scale) : null;
     const timeCss = hasTimeCss(ps.css);
     const inflight: Promise<void>[] = [];
     let prevSig: string | null = null;
     let rendered = 0, lastCoded = from;
-    const composite = !!sink.layers && this.compositor && canCompositeLayers(ps) && mostlyMoving(ps, from, to, timeCss);
+    const composite = sink.layers && plan;
     const staticAfter = this.fastPaths ? computeStaticAfter(ps) : null;
     const stopFrame = staticAfter !== null ? Math.min(to, Math.max(from + 1, Math.ceil(staticAfter * ps.fps) + 1)) : to;
     try {
@@ -527,16 +554,16 @@ export class Studio {
           continue;
         }
         let vf: Map<string, RgbaImage | null> | null = null;
-        if (ps.videos.length) {
+        if (readers) {
           vf = new Map();
-          for (const pl of ps.videos) vf.set(pl.id, await readers!.fetch(pl.id, f));
+          for (const pl of ps.videos) vf.set(pl.id, await readers.fetch(pl.id, f));
         }
-        const sf = ps.sources.length ? await this.sourceFrames(ps, f / ps.fps, f, scale) : null;
+        const sf = ps.sources.length ? await this.sourceFrames(ps, f / ps.fps, f, scale, sink) : null;
         const media = { video: (id: string) => vf?.get(id), source: (id: string) => sf?.get(id) };
         const timeMs = Math.round((f / ps.fps) * 1000);
         let node: TNode | null = null, lf: LayerFrame | null = null, sig: string;
         if (composite) {
-          lf = layerFrame(ps, f / ps.fps, media, timeCss ? timeMs : 0);
+          lf = layerFrame(composite, f, media, timeCss ? timeMs : 0);
           sig = lf.baseKey + "|" + lf.layers.map((l) => `${l.key}@${l.x},${l.y},${l.scale},${l.rotate},${l.opacity}`).join("|");
         } else {
           node = compileFrame(ps, f / ps.fps, media);
@@ -587,9 +614,9 @@ export class Studio {
     try {
       for (let f = from; f < stopFrame; f++) {
         let vf: Map<string, RgbaImage | null> | null = null;
-        if (ps.videos.length) {
+        if (readers) {
           vf = new Map();
-          for (const pl of ps.videos) vf.set(pl.id, await readers!.fetch(pl.id, f));
+          for (const pl of ps.videos) vf.set(pl.id, await readers.fetch(pl.id, f));
         }
         const t = f / ps.fps;
         const sf = ps.sources.length ? await this.sourceFrames(ps, t, f, scale) : null;
@@ -632,6 +659,7 @@ export class Studio {
 
   private memPut(key: string, v: { data: Uint8Array; meta: any }) {
     if (!this.memLimit || v.data.byteLength > this.memLimit / 4) return;
+    this.memBytes -= this.mem.get(key)?.data.byteLength ?? 0;
     this.mem.set(key, v);
     this.memBytes += v.data.byteLength;
     for (const [k, old] of this.mem) {
@@ -646,56 +674,6 @@ export class Studio {
  * helpers
  * -------------------------------------------------------------------------------------------*/
 
-/**
- * Does most of the clip change frame to frame? Samples adjacent-frame pairs. The compositor pays
- * off when nearly every frame is new (continuous motion: Ken Burns, CSS animation, bobbing
- * characters); when motion settles quickly, held frames already cost nothing and whole-frame
- * rendering uses less memory.
- */
-function mostlyMoving(ps: PreparedScene, from: number, to: number, timeCss: boolean): boolean {
-  if (ps.videos.length || ps.sources.length) return false; // pixels come from outside; keep it simple
-  const n = Math.min(12, Math.max(1, to - from - 1));
-  const none = { video: () => null, source: () => null };
-  let moving = 0;
-  for (let i = 0; i < n; i++) {
-    const f = from + Math.floor(((i + 0.5) * (to - from - 1)) / n);
-    const a = frameSignature(compileFrame(ps, f / ps.fps, none), timeCss ? Math.round((f / ps.fps) * 1000) : 0);
-    const b = frameSignature(compileFrame(ps, (f + 1) / ps.fps, none), timeCss ? Math.round(((f + 1) / ps.fps) * 1000) : 0);
-    if (a !== b) moving++;
-  }
-  return moving / n > 0.6;
-}
-
-/** 53-bit string hash (cyrb53): content keys for layer rasters. */
-function hash53(str: string): string {
-  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36) + ":" + str.length.toString(36);
-}
-
-/** A frame as cached layers + poses. HTML layers are keyed by time when scene CSS animates. */
-function layerFrame(ps: PreparedScene, t: number, media: Parameters<typeof compileFrame>[2], timeMs: number): LayerFrame {
-  const { base, layers } = compileLayers(ps, t, media);
-  const byId = new Map(ps.layers.map((pl) => [pl.id, pl]));
-  return {
-    baseKey: hash53(frameSignature(base, 0)),
-    base,
-    layers: layers.map((l) => {
-      const timed = timeMs && hasHtml(byId.get(l.id)!.layer);
-      return { key: hash53(frameSignature(l.node, timed ? timeMs : 0)), node: l.node, path: l.path, ...l.pose };
-    }),
-  };
-}
-
-function hasHtml(l: Scene["layers"][number]): boolean {
-  return l.type === "node" || (l.type === "group" && l.children.some(hasHtml));
-}
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 function dedupe(imgs: ImageBytes[]) {

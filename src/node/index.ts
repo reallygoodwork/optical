@@ -29,6 +29,7 @@ export class NodeBackend implements Backend {
   readonly name = "node" as const;
   readonly supportsBaseVideo: boolean = true;
   readonly supportsStaticTail: boolean = true;
+  readonly supportsHolds = true;
   readonly concurrency: number;
   readonly renderer = new Renderer();
   readonly ffmpeg: string;
@@ -233,12 +234,27 @@ export class NodeBackend implements Backend {
     const args = ["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", `${o.width}x${o.height}`, "-r", String(o.fps), "-i", "pipe:0"];
     const filters: string[] = [];
     let vmap = "0:v";
+    const picture = [o.base ? "format=yuva420p" : "format=yuv420p"];
+    if (o.holds?.length) {
+      // N counts piped frames. Restore scene timestamps before expanding to CFR,
+      // so held pictures cross the pipe and undergo colour conversion only once.
+      let skipped = 0;
+      const shifts = o.holds.map(({ after, skip }) => {
+        const index = after - skipped;
+        skipped += skip;
+        return `+${skip}*gt(N,${index})`;
+      });
+      picture.push(`setpts='N${shifts.join("")}'`);
+      if (!o.variableFrameRate) picture.push(`fps=${o.fps}`);
+    }
     if (o.base) {
       args.push(...baseInputArgs(o.base, o.fps));
-      filters.push(baseFilter(o.base, o.width, o.height, o.fps, !!o.staticTail));
+      if (o.holds?.length) filters.push(`[0:v]${picture.join(",")}[overlay]`);
+      filters.push(baseFilter(o.base, o.width, o.height, o.fps, !!o.staticTail, o.holds?.length ? "[overlay]" : "[0:v]"));
       vmap = "[v]";
-    } else if (o.staticTail) {
-      filters.push("[0:v]tpad=stop_mode=clone:stop=-1,format=yuv420p[v]");
+    } else if (o.staticTail || o.holds?.length) {
+      if (o.staticTail) picture.push("tpad=stop_mode=clone:stop=-1");
+      filters.push(`[0:v]${picture.join(",")}[v]`);
       vmap = "[v]";
     }
     const audio = audioArgs(o.audio, o.duration, o.base ? 2 : 1);
@@ -264,6 +280,11 @@ export class NodeBackend implements Backend {
       const crf = Math.round(45 - (q / 100) * 20);
       args.push("-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-crf", String(crf), "-b:v", "0", "-pix_fmt", "yuv420p");
       if (audio.filter) args.push("-c:a", "libopus", "-b:a", "160k");
+    }
+    if (o.variableFrameRate && o.holds?.length) {
+      args.push("-fps_mode", "passthrough");
+      // Reordered H.264 pictures can inherit the duration of an earlier long hold.
+      if (o.format === "mp4") args.push("-bf", "0");
     }
     args.push("-t", String(o.duration), out);
     const proc = spawn(this.ffmpeg, args, { stdio: ["pipe", "ignore", "pipe"] });
@@ -420,9 +441,9 @@ function baseInputArgs(b: BaseVideo, fps: number) {
 }
 
 /** [1:v] → speed, fps, cover crop, scale, optional zoom, hold last frame → overlay [0:v] on top → [v] */
-function baseFilter(b: BaseVideo, w: number, h: number, fps: number, staticTail: boolean) {
+function baseFilter(b: BaseVideo, w: number, h: number, fps: number, staticTail: boolean, input: string) {
   const overlay = staticTail ? "overlay=format=yuv420:eof_action=repeat:shortest=0" : "overlay=format=yuv420:shortest=1";
-  return `[1:v]${baseChain(b, w, h, fps)}[bg];[bg][0:v]${overlay}[v]`;
+  return `[1:v]${baseChain(b, w, h, fps)}[bg];[bg]${input}${overlay}[v]`;
 }
 
 /** ffmpeg arguments that decode a base video to `frames` raw yuv420p frames of w×h on stdout. */

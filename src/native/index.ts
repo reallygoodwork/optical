@@ -132,10 +132,14 @@ export class NativeBackend extends NodeBackend {
       }
     }
     const frames: FrameIn[] = [];
+    const keys = new Map<object, string>();
     const json = JSON.stringify(node, (_k, v) => {
       if (v && typeof v === "object") {
         if (v.data instanceof Uint8Array && typeof v.width === "number" && typeof v.height === "number") {
+          const existing = keys.get(v);
+          if (existing) return existing;
           const key = `optical-px://${frames.length}`;
+          keys.set(v, key);
           frames.push({ key, width: v.width, height: v.height, data: buf(v.data) });
           return key;
         }

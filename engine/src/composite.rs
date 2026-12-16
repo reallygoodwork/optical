@@ -62,6 +62,20 @@ impl LayerRaster {
     Self { x0: x0 as i32, y0: y0 as i32, w, h, data, cx, cy, opaque_full, origin: Default::default() }
   }
 
+  /// Own a decoded media buffer directly, without a full-frame Takumi paint or crop.
+  pub fn surface(mut data: Vec<u8>, w: usize, h: usize, x0: i32, y0: i32, fw: usize, fh: usize) -> Self {
+    let mut opaque = true;
+    for pixel in data.chunks_exact_mut(4) {
+      let alpha = pixel[3] as u32;
+      if alpha != 255 {
+        opaque = false;
+        for byte in &mut pixel[..3] { *byte = div255(*byte as u32 * alpha) as u8; }
+      }
+    }
+    Self { data, w, h, x0, y0, cx: x0 as f32 + w as f32 * 0.5, cy: y0 as f32 + h as f32 * 0.5,
+      opaque_full: opaque && x0 == 0 && y0 == 0 && w == fw && h == fh, origin: Default::default() }
+  }
+
   pub fn needs_origin(p: &Pose) -> bool {
     !p.is_integer_shift()
   }
@@ -123,7 +137,7 @@ fn div255(x: u32) -> u32 {
 }
 
 /// Composite pose in frame pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
   pub tx: f32,
   pub ty: f32,
@@ -135,6 +149,73 @@ pub struct Pose {
 impl Pose {
   fn is_integer_shift(&self) -> bool {
     (self.scale - 1.0).abs() < 1e-6 && self.rotate_deg.abs() < 1e-6 && (self.tx - self.tx.round()).abs() < 1e-3 && (self.ty - self.ty.round()).abs() < 1e-3
+  }
+}
+
+/// Each in-flight worker borrows an independent canvas. Track the actual picture
+/// in that buffer, not seq-1: tasks may run and return buffers out of order.
+#[derive(Default)]
+pub struct Canvas {
+  pub pixels: Vec<u8>,
+  base: String,
+  previous: Vec<Stamp>,
+}
+
+#[derive(PartialEq)]
+struct Stamp {
+  key: String,
+  pose: Pose,
+  rows: std::ops::Range<usize>,
+}
+
+impl Canvas {
+  pub fn invalidate(&mut self) {
+    self.base.clear();
+    self.previous.clear();
+  }
+
+  pub fn paint(&mut self, fw: usize, fh: usize, base_key: &str, base: &[u8],
+               layers: &[(&LayerRaster, Pose, (f32, f32))], keys: impl Iterator<Item = String>) {
+    const BAND: usize = 16;
+    let full = self.base != base_key || self.pixels.len() != fw * fh * 4;
+    self.pixels.resize(fw * fh * 4, 0);
+    let mut dirty = vec![full; fh.div_ceil(BAND)];
+    let current: Vec<_> = layers.iter().zip(keys).map(|(&(l, pose, (cx, cy)), key)| {
+      // Project the raster rectangle onto Y. Include a pixel for filtering and rounding.
+      let (s, c) = pose.rotate_deg.to_radians().sin_cos();
+      let mid = cy + pose.ty + pose.scale * (s * (l.x0 as f32 + l.w as f32 * 0.5 - cx)
+        + c * (l.y0 as f32 + l.h as f32 * 0.5 - cy));
+      let extent = pose.scale.abs() * (s.abs() * l.w as f32 + c.abs() * l.h as f32) * 0.5 + 1.0;
+      let start = ((mid - extent).floor() as usize).min(fh) / BAND;
+      let end = ((mid + extent).ceil() as usize).min(fh).div_ceil(BAND);
+      Stamp { key, pose, rows: start..end }
+    }).collect();
+    if !full {
+      for i in 0..current.len().max(self.previous.len()) {
+        let (old, new) = (self.previous.get(i), current.get(i));
+        if old != new {
+          for stamp in [old, new].into_iter().flatten() {
+            dirty[stamp.rows.clone()].fill(true);
+          }
+        }
+      }
+    }
+    self.pixels.par_chunks_mut(fw * 4 * BAND).enumerate().for_each(|(b, band)| {
+      if !dirty[b] { return; }
+      let offset = b * fw * 4 * BAND;
+      if base.len() == fw * fh * 4 {
+        band.copy_from_slice(&base[offset..offset + band.len()]);
+      } else {
+        band.fill(0);
+      }
+      for (&(l, p, origin), stamp) in layers.iter().zip(&current) {
+        if stamp.rows.contains(&b) {
+          blit_band(band, b * BAND, fw, fh, l, p, origin);
+        }
+      }
+    });
+    self.base = base_key.to_owned();
+    self.previous = current;
   }
 }
 
@@ -181,7 +262,7 @@ fn blit_band(band: &mut [u8], row0: usize, fw: usize, fh: usize, l: &LayerRaster
     }
     let (xs, xe) = (xs as usize, xe as usize);
     for_rows(band, row0, ys, ye, fw, |r, row| {
-      let sy = ys + r - oy as usize;
+      let sy = (ys as i64 + r as i64 - oy as i64) as usize;
       let srow = &l.data[sy * l.w * 4..(sy + 1) * l.w * 4];
       let sx0 = (xs as i32 - ox) as usize;
       let src = &srow[sx0 * 4..(sx0 + xe - xs) * 4];
@@ -309,6 +390,24 @@ mod tests {
     LayerRaster { x0, y0, w, h, data: px.repeat(w * h), cx: x0 as f32 + w as f32 / 2.0, cy: y0 as f32 + h as f32 / 2.0, opaque_full: false, origin: Default::default() }
   }
   const ID: Pose = Pose { tx: 0.0, ty: 0.0, scale: 1.0, rotate_deg: 0.0, opacity: 1.0 };
+  #[test]
+  fn reused_bands_match_full_render() {
+    let mut canvas = Canvas::default();
+    let base = [12, 20, 26, 255].repeat(96 * 132);
+    let still = layer(60, 90, [30, 40, 50, 128], 15, 8);
+    let moving = LayerRaster::surface([240, 60, 40, 128].repeat(16 * 16), 16, 16, 32, 24, 96, 132);
+    for i in [0, 26, 12, 12, 100, -35, 75, 0] {
+      let mut jobs = vec![(&still, ID, (still.cx, still.cy))];
+      if i != 100 {
+        jobs.push((&moving, Pose { ty: i as f32, rotate_deg: i as f32 * 1.5, ..ID }, (moving.cx, moving.cy)));
+      }
+      let mut expected = base.clone();
+      composite(&mut expected, 96, 132, &jobs);
+      canvas.paint(96, 132, "base", &base, &jobs, (0..jobs.len()).map(|i| i.to_string()));
+      assert!(canvas.pixels == expected, "stale pixels at {i}");
+    }
+  }
+
   #[test]
   fn integer_shift_copies_exactly() {
     let mut dst = vec![0u8; 8 * 8 * 4];

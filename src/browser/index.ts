@@ -1,4 +1,6 @@
-import type { AudioClip, Backend, FontFaceInput, ImageBytes, VideoEncodeOptions, VideoReader, VideoReadOptions, VideoSink } from "../core/backend.js";
+import { Compositor } from "./compositor.js";
+import { openVideoReaders } from "../core/video.js";
+import type { NodeVideoEncodeOptions, NodeVideoSink, AudioClip, Backend, FontFaceInput, ImageBytes, VideoEncodeOptions, VideoReader, VideoReadOptions, VideoSink } from "../core/backend.js";
 import type { RgbaImage, TNode } from "../core/compile.js";
 import type { MediaInfo } from "../core/prepare.js";
 import { resolveSize } from "../core/sizes.js";
@@ -14,6 +16,8 @@ export interface BrowserBackendOptions {
    * bundler through `@takumi-rs/wasm/auto`.
    */
   wasm?: unknown;
+  /** Force or disable WebGL2 for eligible scenes. Auto avoids software GL and short clips. */
+  compositor?: boolean;
   /** Frames rendered per batch. */
   concurrency?: number;
   /** URL of takumi-pdf's wasm, when your bundler doesn't resolve `takumi-pdf` automatically. */
@@ -26,6 +30,7 @@ export interface BrowserBackendOptions {
  */
 export class BrowserBackend implements Backend {
   readonly name = "browser" as const;
+  readonly supportsHolds = true;
   readonly concurrency: number;
   private takumi: Promise<{ mod: TakumiWasm; renderer: InstanceType<TakumiWasm["Renderer"]> }>;
   private mbP: Promise<Mb> | null = null;
@@ -186,7 +191,11 @@ export class BrowserBackend implements Backend {
     return p;
   }
 
-  async openVideo(src: string, o: VideoReadOptions): Promise<VideoReader> {
+  openVideo(src: string, o: VideoReadOptions): Promise<VideoReader> {
+    return this.openReader(src, o, canvasToRgba);
+  }
+
+  private async openReader<T>(src: string, o: VideoReadOptions, convert: (canvas: HTMLCanvasElement | OffscreenCanvas) => T): Promise<VideoReader<T>> {
     const sink = await this.sink(src, o);
     const info = await this.probe(src);
     const end = Math.min(o.trimOut ?? Infinity, info.duration);
@@ -211,7 +220,7 @@ export class BrowserBackend implements Backend {
           done = true;
           return null;
         }
-        return r.value ? canvasToRgba(r.value.canvas) : null;
+        return r.value ? convert(r.value.canvas) : null;
       },
       close() {
         done = true;
@@ -232,7 +241,61 @@ export class BrowserBackend implements Backend {
     return !!(await mb.getFirstEncodableVideoCodec(format === "mp4" ? ["avc", "hevc", "av1", "vp9"] : ["vp9", "vp8", "av1"]));
   }
 
-  async encodeVideo(o: VideoEncodeOptions): Promise<VideoSink> {
+  async encodeNodeVideo(o: NodeVideoEncodeOptions): Promise<NodeVideoSink | null> {
+    if (!o.composition || this.o.compositor === false) return null;
+    const force = this.o.compositor === true;
+    if (!force && (o.duration * o.fps < 30 || o.width * o.height * o.duration * o.fps < 12e6)) return null;
+    const gpu = Compositor.create(this, o, force);
+    if (!gpu) return null;
+    const { ps } = o.composition;
+    const readers = openVideoReaders<HTMLCanvasElement | OffscreenCanvas>({
+      openVideo: (src, options) => this.openReader(src, options, canvas => canvas),
+    }, ps, o.dpr);
+    const videos = new Set(ps.videos.map(p => p.id));
+    const sources = new Map<string, OffscreenCanvas | HTMLCanvasElement>();
+    const encoder = await this.createEncoder(o).catch(error => { gpu.close(); throw error; });
+    let pending = -1;
+    const flush = async (end: number) => {
+      if (pending >= 0) await encoder.addCanvas(gpu.canvas, pending, end - pending);
+      pending = end;
+    };
+    const close = () => { readers.close(); sources.clear(); gpu.close(); };
+    return {
+      window: 1,
+      ownsVideo: true,
+      captureSource(id, raw) {
+        sources.delete(id);
+        // Multiple source callbacks may draw into the same mutable canvas.
+        if (ps.sources.length > 1) return false;
+        if (!(raw instanceof OffscreenCanvas || (typeof HTMLCanvasElement !== "undefined" && raw instanceof HTMLCanvasElement))) return false;
+        const box = o.composition!.surfaces.get(id)!;
+        if (raw.width !== Math.round(box.width * o.dpr) || raw.height !== Math.round(box.height * o.dpr)) return false;
+        sources.set(id, raw);
+        return true;
+      },
+      async frame() { throw new Error("Expected a planned layer frame"); },
+      async layers(frame, pts, timeMs) {
+        await flush(pts);
+        await gpu.paint(frame, timeMs, async id => videos.has(id) ? readers.fetch(id, pts + (o.from ?? 0)) : sources.get(id));
+      },
+      async hold(pts, code) {
+        if (!o.variableFrameRate || code) await flush(pts);
+      },
+      async finish(frames) {
+        await flush(frames);
+        const bytes = await encoder.finish();
+        close();
+        return bytes;
+      },
+      abort() { close(); encoder.abort(); },
+    };
+  }
+
+  encodeVideo(o: VideoEncodeOptions): Promise<VideoSink> {
+    return this.createEncoder(o);
+  }
+
+  private async createEncoder(o: VideoEncodeOptions): Promise<VideoSink & { addCanvas(canvas: OffscreenCanvas, pts: number, count: number): Promise<void> }> {
     const mb = await this.mb();
     const codec = await mb.getFirstEncodableVideoCodec(o.format === "mp4" ? ["avc", "hevc", "av1", "vp9"] : ["vp9", "vp8", "av1"], { width: o.width, height: o.height });
     if (!codec) throw new Error(`This browser can't encode ${o.format} video`);
@@ -258,13 +321,32 @@ export class BrowserBackend implements Backend {
       await audioSource.add(audioBuffer);
       audioSource.close();
     }
-    let i = 0;
+    let i = 0, holdIndex = 0;
     return {
+      async addCanvas(canvas, pts, count) {
+        o.signal?.throwIfAborted();
+        const sample = new mb.VideoSample(canvas, { timestamp: pts / o.fps, duration: count / o.fps });
+        try { await video.add(sample); } finally { sample.close(); }
+      },
       async add(frame) {
-        const sample = new mb.VideoSample(frame, { format: "RGBA", codedWidth: o.width, codedHeight: o.height, timestamp: i / o.fps, duration: 1 / o.fps });
-        i++;
-        await video.add(sample);
-        sample.close();
+        const hold = o.holds?.[holdIndex];
+        let end = i + 1;
+        if (hold && hold.after === i) {
+          end += hold.skip;
+          holdIndex++;
+        }
+        // Keep seek distances short even during long holds.
+        while (i < end) {
+          o.signal?.throwIfAborted();
+          const count = Math.min(end - i, Math.max(1, Math.floor(o.fps)));
+          const sample = new mb.VideoSample(frame, { format: "RGBA", codedWidth: o.width, codedHeight: o.height, timestamp: i / o.fps, duration: count / o.fps });
+          try {
+            await video.add(sample);
+          } finally {
+            sample.close();
+          }
+          i += count;
+        }
       },
       async finish() {
         video.close();

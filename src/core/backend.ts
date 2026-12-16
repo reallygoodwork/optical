@@ -38,9 +38,9 @@ export interface VideoReadOptions {
   loop: boolean;
 }
 
-export interface VideoReader {
+export interface VideoReader<T = RgbaImage> {
   /** Next sequential frame at `fps`, or null when the source has ended. */
-  next(): Promise<RgbaImage | null>;
+  next(): Promise<T | null>;
   close(): void;
 }
 
@@ -75,7 +75,15 @@ export interface BaseVideo {
   timeOffset: number;
 }
 
+/** Extra display frames after a picture, relative to the requested range. */
+export interface FrameHold {
+  after: number;
+  skip: number;
+}
+
 export interface VideoEncodeOptions {
+  holds?: FrameHold[];
+  variableFrameRate?: boolean;
   width: number;
   height: number;
   fps: number;
@@ -102,6 +110,8 @@ export interface VideoSink {
   abort(): void;
 }
 
+export class CompositionError extends Error {}
+
 /**
  * A sink that takes compiled frames instead of pixels: the backend rasterises and encodes them
  * itself, so frame buffers never enter the JS heap. Pictures are numbered by `pts` (frames from
@@ -109,6 +119,9 @@ export interface VideoSink {
  * nothing in variable-frame-rate output.
  */
 export interface NodeVideoSink {
+  captureSource?(id: string, output: unknown): boolean;
+  /** The sink decodes directly to GPU-compatible surfaces. */
+  ownsVideo?: boolean;
   frame(node: TNode, pts: number, timeMs: number): Promise<void>;
   /** Hold the previous picture. `code`: emit it as a coded frame anyway (keeps the timeline dense). */
   hold(pts: number, code?: boolean): Promise<void>;
@@ -124,13 +137,24 @@ export interface NodeVideoSink {
   readonly window: number;
 }
 
+export interface SurfaceBox {
+  pixels?: RgbaImage;
+  id: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 export interface LayerFrame {
   baseKey: string;
   base: TNode;
-  layers: { key: string; node: TNode; path: number[]; x: number; y: number; scale: number; rotate: number; opacity: number }[];
+  layers: { surface?: SurfaceBox; key: string; node: TNode; path: number[]; x: number; y: number; scale: number; rotate: number; opacity: number }[];
 }
 
 export interface NodeVideoEncodeOptions extends VideoEncodeOptions {
+  composition?: import("./planner.js").CompositionPlan;
+  from?: number;
   /** Raster size before the crop to even dimensions (device px). */
   renderWidth: number;
   renderHeight: number;
@@ -175,6 +199,8 @@ export interface Backend {
   readonly supportsBaseVideo?: boolean;
   /** Encoder can hold the last piped frame until `duration` (VideoEncodeOptions.staticTail). */
   readonly supportsStaticTail?: boolean;
+  /** Encoder restores skipped frames using VideoEncodeOptions.holds. */
+  readonly supportsHolds?: boolean;
   /** Optional: rasterise + encode compiled frames natively. Resolves null when it can't take this job. */
   encodeNodeVideo?(opts: NodeVideoEncodeOptions): Promise<NodeVideoSink | null>;
   /** Can this backend encode this video format right now? */

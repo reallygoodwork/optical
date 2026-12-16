@@ -1,4 +1,4 @@
-import type { Backend, BaseVideo, ImageBytes, VideoReader } from "./backend.js";
+import type { Backend, BaseVideo, FrameHold, ImageBytes, VideoReader } from "./backend.js";
 import { compileFrame, frameSignature, type RgbaImage } from "./compile.js";
 import { allLayers, type PreparedLayer, type PreparedScene } from "./prepare.js";
 import type { Scene } from "./schema.js";
@@ -83,6 +83,41 @@ export function computeStaticAfter(ps: PreparedScene): number | null {
 }
 
 /**
+ * Keep both boundaries of every interval that can change the picture. Round outwards
+ * so fractional starts, visibility tolerances and the first settled pose are retained.
+ * Always send the final frame so a constant-rate encoder can infer the last duration.
+ */
+export function planHolds(ps: PreparedScene, from: number, stop: number, variableFrameRate: boolean): FrameHold[] {
+  if (ps.videos.length || ps.sources.length || hasTimeCss(ps.css) || stop - from < 3) return [];
+  const windows: [number, number][] = [];
+  const mark = (start: number, end = start) => {
+    const left = Math.floor(start * ps.fps), right = Math.ceil(end * ps.fps);
+    if (right >= from && left < stop) windows.push([left, right]);
+  };
+  for (const pl of allLayers(ps.layers)) {
+    mark(pl.start);
+    mark(pl.end);
+    const { enter, exit, tracks } = pl.motion ?? {};
+    if (enter) mark(pl.start + enter.delay, pl.start + enter.delay + enter.duration);
+    if (exit) mark(pl.end - exit.delay - exit.duration, pl.end - exit.delay);
+    for (const { pts } of tracks ?? []) mark(pl.start + pts[0]!.at, pl.start + pts[pts.length - 1]!.at);
+  }
+  // Some transcoders infer the final sample duration from the preceding gap.
+  windows.push([stop - (variableFrameRate ? 2 : 1), stop - 1]);
+  windows.sort((a, b) => a[0] - b[0]);
+  const holds: FrameHold[] = [];
+  let last = from;
+  for (const [left, right] of windows) {
+    const skip = left - last - 1;
+    if (skip > 0) holds.push({ after: last - from, skip });
+    last = Math.max(last, right);
+    // Bound the size and evaluation cost of the encoder's timestamp expression.
+    if (holds.length === 64) break;
+  }
+  return holds;
+}
+
+/**
  * Decode size for a video layer: the box size, but never more pixels than the source can give.
  * Takumi upscales while compositing, which is far cheaper than piping oversized frames.
  */
@@ -107,10 +142,10 @@ export function cropRgba(src: Uint8Array, sw: number, sh: number, dw: number, dh
 }
 
 /** Sequential video readers for every video layer, opened lazily on first visible frame. */
-export function openVideoReaders(backend: Backend, ps: PreparedScene, scale: number) {
-  const readers = new Map<string, { reader: VideoReader | null; consumed: number; last: RgbaImage | null; pl: PreparedLayer }>();
+export function openVideoReaders<T = RgbaImage>(backend: { openVideo(src: string, options: import("./backend.js").VideoReadOptions): Promise<VideoReader<T>> }, ps: PreparedScene, scale: number) {
+  const readers = new Map<string, { reader: VideoReader<T> | null; consumed: number; last: T | null; pl: PreparedLayer }>();
   for (const pl of ps.videos) readers.set(pl.id, { reader: null, consumed: 0, last: null, pl });
-  const fetch = async (id: string, frameIndex: number): Promise<RgbaImage | null> => {
+  const fetch = async (id: string, frameIndex: number): Promise<T | null> => {
     const r = readers.get(id)!;
     const l = r.pl.layer as Extract<typeof r.pl.layer, { type: "video" }>;
     const t = frameIndex / ps.fps;
@@ -141,6 +176,7 @@ export function openVideoReaders(backend: Backend, ps: PreparedScene, scale: num
 }
 
 export interface PipelineOptions {
+  holds?: FrameHold[];
   from: number;
   /** Exclusive upper bound of frames to actually compile & pipe (<= totalTo when staticTail is active). */
   stopFrame: number;
@@ -167,12 +203,23 @@ export async function renderFramesPipelined(backend: Backend, ps: PreparedScene,
   const hasSources = ps.sources.length > 0;
   const totalFrames = o.totalTo - o.from;
 
+  // A 32-picture cache retains ~1 GiB at 4K. Keep the dispatch window plus
+  // at most 32 MiB of history, and refresh held pictures on reuse.
+  const frameBytes = Math.max(1, Math.round(ps.width * o.scale) * Math.round(ps.height * o.scale) * 4);
+  const history = Math.min(32, Math.floor(32 * 1024 * 1024 / frameBytes));
   const recent = new Map<string, Promise<Uint8Array>>();
   const queue: { frameIndex: number; promise: Promise<Uint8Array> }[] = [];
   let rendered = 0;
   let nextFrame = o.from;
 
-  const dispatch = async (f: number) => {
+  let holdIndex = 0;
+  const dispatch = async () => {
+    const f = nextFrame++;
+    const hold = o.holds?.[holdIndex];
+    if (hold && hold.after === f - o.from) {
+      nextFrame += hold.skip;
+      holdIndex++;
+    }
     const t = f / ps.fps;
     let vf: Map<string, RgbaImage | null> | null = null;
     if (hasVideos) {
@@ -197,11 +244,11 @@ export async function renderFramesPipelined(backend: Backend, ps: PreparedScene,
         timeMs,
         signal: o.signal,
       });
-      recent.set(sig, promise);
-      if (recent.size > Math.max(32, maxInFlight * 2)) {
-        recent.delete(recent.keys().next().value!);
-      }
+    } else {
+      recent.delete(sig);
     }
+    recent.set(sig, promise);
+    if (recent.size > maxInFlight + history) recent.delete(recent.keys().next().value!);
     queue.push({ frameIndex: f, promise });
   };
 
@@ -209,7 +256,7 @@ export async function renderFramesPipelined(backend: Backend, ps: PreparedScene,
     // Prime the pipeline up to `maxInFlight`
     while (nextFrame < o.stopFrame && queue.length < maxInFlight) {
       o.signal?.throwIfAborted();
-      await dispatch(nextFrame++);
+      await dispatch();
     }
 
     while (queue.length > 0) {
@@ -218,7 +265,7 @@ export async function renderFramesPipelined(backend: Backend, ps: PreparedScene,
       const data = await head.promise;
       // Dispatch the next frame before awaiting pipe drain so Takumi stays busy during I/O
       if (nextFrame < o.stopFrame) {
-        await dispatch(nextFrame++);
+        await dispatch();
       }
       await o.onFrame(data, head.frameIndex);
       if (o.onProgress && (head.frameIndex === o.stopFrame - 1 || (head.frameIndex - o.from + 1) % maxInFlight === 0)) {

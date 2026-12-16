@@ -51,12 +51,12 @@ const port = (server.address() as any).port;
 const exe = process.env.CHROME_PATH ?? (existsSync("/usr/bin/google-chrome") ? "/usr/bin/google-chrome" : undefined);
 const browser = await chromium.launch({
   executablePath: exe,
-  args: ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=swiftshader", "--ignore-gpu-blocklist"],
+  args: process.env.OPTICAL_TEST_GPU ? [] : ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=swiftshader", "--ignore-gpu-blocklist"],
 });
 const page = await browser.newPage();
 const errors: string[] = [];
 page.on("pageerror", (e) => errors.push(e.message));
-await page.goto(`http://127.0.0.1:${port}/`);
+await page.goto(`http://127.0.0.1:${port}/${process.env.BENCH_HOLDS ? "#holds" : process.env.BENCH_MOTION ? "#motion" : ""}`);
 await page.waitForFunction("window.__done === true", null, { timeout: 300_000 });
 const checks: { name: string; ok: boolean; optional?: boolean; ms?: number; detail?: string; data?: string; ext?: string }[] = await page.evaluate("window.__checks");
 const version = browser.version();

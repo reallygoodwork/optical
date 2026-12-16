@@ -273,3 +273,42 @@ function execSsim(a: string, b: string) {
   const r = spawnSync("ffmpeg", ["-i", b, "-i", a, "-lavfi", "ssim", "-f", "null", "-"], { encoding: "utf8" });
   return Number(/All:([\d.]+)/.exec(r.stderr)?.[1] ?? 0);
 }
+
+test("interior holds preserve every decoded frame across cuts, motion and partial ranges", async () => {
+  const local = createNodeStudio({ brand: studio.brand });
+  const scene = { size: "320x180", duration: 5, fps: 24, layers: [
+    { type: "shape" as const, start: 0.72, end: 2.2, background: "$colors.accent" },
+    { type: "text" as const, text: "Hold", position: "center" as const, start: 1.25,
+      enter: { preset: "rise" as const, delay: 0.15, duration: 0.25 }, exit: "fade" as const },
+  ] };
+  for (const frames of [undefined, [9, 85] as [number, number]]) {
+    const decode = async (fast: boolean) => {
+      local.fastPaths = fast;
+      const r = await local.render(scene, { format: "mp4", frames, fresh: true });
+      const path = join(tmp, `holds-${fast}.mp4`);
+      writeFileSync(path, r.data);
+      assert.equal(Number(probe(r.data, "mp4").streams[0].nb_frames), frames ? 76 : 120);
+      return execFileSync("ffmpeg", ["-v", "error", "-i", path, "-f", "framemd5", "-"]);
+    };
+    assert.deepEqual(await decode(true), await decode(false));
+  }
+});
+
+test("variable frame rate preserves cuts, audio and the end of the timeline", async () => {
+  const scene = { size: "320x180", duration: 4, fps: 30, audio: [{ src: MUSIC }], layers: [
+    { type: "shape" as const, background: "$colors.accent", start: 1.5, end: 3 },
+  ] };
+  const constant = await studio.render(scene, { format: "mp4" });
+  for (const format of ["mp4", "webm"] as const) {
+    const r = await studio.render(scene, { format, variableFrameRate: true });
+    assert.notEqual(r.key, constant.key);
+    assert.equal(r.frames, 120);
+    const info = probe(r.data, format);
+    assert.ok(info.streams.some((s: any) => s.codec_type === "audio"));
+    assert.ok(Math.abs(Number(info.format.duration) - 4) < 0.02);
+    const path = join(tmp, `variable.${format}`);
+    writeFileSync(path, r.data);
+    const frames = JSON.parse(execFileSync("ffprobe", ["-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time", "-of", "json", path]).toString()).frames;
+    assert.deepEqual(frames.map((f: any) => Math.round(Number(f.pts_time) * 30)), [0, 45, 90, 118, 119]);
+  }
+});

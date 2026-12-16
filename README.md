@@ -189,6 +189,7 @@ The full set is `set`, `merge`, `add`, `remove`, `move`, `retime`, `replace` and
 | `scale` | Resolution multiplier with identical layout. `0.5` makes fast drafts. |
 | `quality` | 0–100 for lossy formats |
 | `fps` | Frame rate for video and animation (default 30; GIFs default to 15) |
+| `variableFrameRate` | Allow held pictures in MP4/WebM. Defaults to `true` on device and `false` with Node/ffmpeg. |
 | `frames` | `[from, to)`: render one chunk of a long video (see [parallel rendering](#long-videos-in-parallel)) |
 | `fresh` | Skip the cache |
 
@@ -379,7 +380,17 @@ Measured on a 2-vCPU Xeon @ 2.3 GHz (a small cloud VM) with Node 22. CPU include
 | Contact sheet of a video scene | 432 ms | 666 ms | 353 KB |
 | Cache hit | < 1 ms | — | — |
 
-What keeps it cheap on a server:
+**Static sections in MP4 and WebM.** Optical skips unchanged stretches between cuts and animations. Node sends the changed pictures to ffmpeg, which restores the requested frame rate. For playback and sharing, `studio.render(scene, { format: "mp4", variableFrameRate: true })` or `optical render … -f mp4 --vfr` also skips encoding repeated pictures. The browser uses this mode by default. Set `variableFrameRate: false` when a downstream editor needs constant-rate footage. The optional native engine has its own frame timing policy.
+
+The returned `frames` counts timeline frames. A variable-rate file can contain fewer encoded pictures. Savings depend on how long the picture stays still. Inline video, custom frame sources and animated CSS keep their full timeline. A Node background video can keep playing while its overlay holds.
+
+Run `node --import tsx bench/holds.ts` to compare Node modes and `BENCH_HOLDS=1 npm run test:browser` to compare browser modes. Both use uncached 1080p renders.
+
+**Continuous motion.** The browser and native MP4 engine share a planner that identifies independently movable layers. The browser uploads cached artwork and decoded video canvases to WebGL2 and passes the composited canvas to the encoder. Automatic selection skips short or small jobs and requests a context without major performance caveats. Use `backend: { compositor: true }` to try WebGL2 on smaller eligible scenes or `false` to disable it. The native engine reuses frame buffers and redraws only the horizontal bands touched by a change. Simple rectangular video and source layers can bypass layout. Masks, shadows and nested media use the general renderer.
+
+**CSS motion.** An isolated HTML root with one class, one linear animation and explicit start and end values for pixel translation, opacity or full-box rotation can use the layer compositor. More complex selectors, layout animation and easing stay in Takumi. Set `studio.compositor = false` and render with `fresh: true` for a reference comparison.
+
+Run `node --import tsx bench/motion.ts` with the native engine built, or `OPTICAL_TEST_GPU=1 BENCH_MOTION=1 npm run test:browser` to compare browser rendering with the machine's default graphics settings. The regular browser checks use software WebGL for reproducibility.
 
 **Frame reuse.** Each compiled frame is fingerprinted, and a frame identical to the one before it isn't drawn again. Brand motion usually settles within a second, so a typical clip draws only 20–25% of its frames. Animated GIF and WebP merge identical runs into a single longer frame.
 

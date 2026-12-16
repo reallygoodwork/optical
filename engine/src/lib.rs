@@ -457,6 +457,7 @@ type Cell = Arc<std::sync::OnceLock<std::result::Result<Arc<composite::LayerRast
 
 #[derive(Default)]
 struct LayerCache {
+  canvases: Vec<composite::Canvas>,
   map: std::collections::HashMap<String, (Cell, u32)>,
   rasterised: u32,
   composited: u32,
@@ -482,7 +483,17 @@ impl LayerCache {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Surface {
+  pixels: Option<String>,
+  left: f32,
+  top: f32,
+  width: f32,
+  height: f32,
+}
+
+#[derive(serde::Deserialize)]
 struct LayerIn<'a> {
+  surface: Option<Surface>,
   key: String,
   #[serde(borrow)]
   node: &'a serde_json::value::RawValue,
@@ -536,6 +547,22 @@ impl Task for LayersTask {
   fn compute(&mut self) -> Result<()> {
     let j = self.job.clone();
     let p: FramePayload = serde_json::from_str(&self.payload).map_err(err)?;
+    // Bypass layout only when the decoded dimensions match exactly. Smaller
+    // sources and fractional placements still use Takumi's object-fit sampling.
+    let mut direct = std::collections::HashMap::new();
+    for layer in &p.layers {
+      let Some(surface) = &layer.surface else { continue };
+      let Some(key) = &surface.pixels else { continue };
+      let Some(index) = self.frames.iter().position(|f| &f.key == key) else { continue };
+      let frame = &self.frames[index];
+      let (x, y) = (surface.left * j.dpr, surface.top * j.dpr);
+      if x.fract() != 0.0 || y.fract() != 0.0 || frame.width as f32 != surface.width * j.dpr
+        || frame.height as f32 != surface.height * j.dpr { continue; }
+      let frame = self.frames.swap_remove(index);
+      if frame.data.len() != frame.width as usize * frame.height as usize * 4 { return Err(err("invalid media surface")); }
+      direct.insert(&layer.key, Arc::new(composite::LayerRaster::surface(frame.data, frame.width as usize,
+        frame.height as usize, x as i32, y as i32, j.render_w as usize, j.render_h as usize)));
+    }
     let extra = Raster::frame_images(std::mem::take(&mut self.frames)).map_err(err)?;
     let (fw, fh) = (j.render_w as usize, j.render_h as usize);
     let raster = |key: &str, node: &str, full: bool| -> Result<Arc<composite::LayerRaster>> {
@@ -556,16 +583,21 @@ impl Task for LayersTask {
     let mut rs = Vec::with_capacity(p.layers.len());
     for l in &p.layers {
       let tr = std::time::Instant::now();
-      rs.push(raster(&l.key, l.node.get(), false)?);
+      let r = match direct.remove(&l.key) {
+        Some(r) => { let _ = r.origin.set((r.cx, r.cy)); r },
+        None => raster(&l.key, l.node.get(), false)?,
+      };
+      rs.push(r);
       raster_ns += tr.elapsed().as_nanos();
     }
     // Occlusion: start from the topmost opaque full-frame layer at rest pose; nothing beneath shows.
     let rest = |l: &LayerIn| l.x == 0.0 && l.y == 0.0 && l.scale == 1.0 && l.rotate == 0.0 && l.opacity >= 1.0;
     let first = (0..p.layers.len()).rev().find(|&i| rs[i].opaque_full && rest(&p.layers[i]));
-    let mut canvas = match first { Some(i) => rs[i].data.clone(), None => base.data.clone() };
-    if canvas.len() != fw * fh * 4 {
-      canvas = vec![0; fw * fh * 4];
-    }
+    let (base_key, background) = match first {
+      Some(i) => (&p.layers[i].key, &rs[i].data),
+      None => (&p.base_key, &base.data),
+    };
+    let mut canvas = j.layers.lock().canvases.pop().unwrap_or_default();
     let skip = first.map_or(0, |i| i + 1);
     let mut jobs = Vec::with_capacity(p.layers.len());
     for (l, r) in p.layers.iter().zip(&rs).skip(skip) {
@@ -584,7 +616,7 @@ impl Task for LayersTask {
       };
       jobs.push((&**r, pose, origin));
     }
-    composite::composite(&mut canvas, fw, fh, &jobs);
+    canvas.paint(fw, fh, base_key, background, &jobs, p.layers.iter().skip(skip).map(|l| l.key.clone()));
     PROFILE[1].fetch_add((tc.elapsed().as_nanos() - raster_ns) as u64, std::sync::atomic::Ordering::Relaxed);
     let tv = std::time::Instant::now();
     {
@@ -593,11 +625,13 @@ impl Task for LayersTask {
       c.evict(self.seq);
     }
     let item = if j.has_base {
-      composite::demultiply(&mut canvas);
-      video::Item::Overlay(overlay::Overlay::from_rgba(&canvas, fw, j.video.cfg.width as usize, j.video.cfg.height as usize))
+      canvas.invalidate();
+      composite::demultiply(&mut canvas.pixels);
+      video::Item::Overlay(overlay::Overlay::from_rgba(&canvas.pixels, fw, j.video.cfg.width as usize, j.video.cfg.height as usize))
     } else {
-      video::Item::Image(to_i420(&j, &canvas))
+      video::Item::Image(to_i420(&j, &canvas.pixels))
     };
+    j.layers.lock().canvases.push(canvas);
     prof(2, tv);
     let ts = std::time::Instant::now();
     let r = j.video.submit(self.seq, item, self.pts).map_err(err);

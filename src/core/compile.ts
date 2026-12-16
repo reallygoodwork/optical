@@ -61,14 +61,18 @@ export type LayerTagger = (node: TNode, layerId: string, role: "box" | "text") =
 
 /** Build the Takumi node tree for the frame at scene time `t` (seconds). */
 export function compileFrame(ps: PreparedScene, t: number, media: FrameMedia, tag?: LayerTagger): TNode {
-  const { scene, brand, width: W, height: H } = ps;
   const children: TNode[] = [];
   for (const pl of ps.layers) {
     const n = layerNode(pl, ps, t, media, true, tag);
     if (n) children.push(n);
   }
+  return frameRoot(ps, children);
+}
+
+function frameRoot(ps: PreparedScene, children: TNode[]) {
+  const { scene, brand, width: W, height: H } = ps;
   return {
-    type: "container",
+    type: "container" as const,
     style: {
       width: W,
       height: H,
@@ -134,10 +138,9 @@ export function canCompositeLayers(ps: PreparedScene): boolean {
  * content, so they stay in the node too.
  */
 export function compileLayers(ps: PreparedScene, t: number, media: FrameMedia): { base: TNode; layers: LayerPart[] } {
-  const full = compileFrame(ps, t, media);
-  const rootStyle = { ...(full as any).style };
-  const base: TNode = { type: "container", style: rootStyle, children: [] };
-  const soloStyle = { ...rootStyle, overflow: "visible" };
+  const base = frameRoot(ps, []);
+  const rootStyle: Record<string, unknown> = base.style;
+  const soloStyle: Record<string, unknown> = { ...rootStyle, overflow: "visible" };
   delete soloStyle.backgroundColor;
   delete soloStyle.backgroundImage;
   const layers: LayerPart[] = [];
@@ -148,7 +151,7 @@ export function compileLayers(ps: PreparedScene, t: number, media: FrameMedia): 
     // Never upscale a raster: while a layer is above scale 1 it's drawn once at its largest
     // scale and composited down from there (one raster for a whole Ken Burns); at ≤ 1 the
     // rest-pose raster is used, so settled frames stay exact.
-    const R = raw.scale > 1 + 1e-4 ? maxScale(pl, ps) : 1;
+    const R = pl.layer.type !== "video" && pl.layer.type !== "source" && raw.scale > 1 + 1e-4 ? maxScale(pl, ps) : 1;
     const pose: CompositePose = { x: raw.x, y: raw.y, scale: raw.scale / R, rotate: raw.rotate, opacity: Math.max(0, raw.opacity) };
     const node = layerNode(pl, ps, t, media, true, undefined, (p) => ({ ...p, x: 0, y: 0, rotate: 0, opacity: 1, scale: R }));
     if (!node) continue;

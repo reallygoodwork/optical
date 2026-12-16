@@ -1,6 +1,6 @@
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { Studio, RenderInput, RenderResult } from "../core/studio.js";
+import { VERSION, type Studio, type RenderInput, type RenderResult } from "../core/studio.js";
 import { edit, type EditOp } from "../core/edit.js";
 import { SIZES } from "../core/sizes.js";
 import { FORMATS, type Scene } from "../core/schema.js";
@@ -66,6 +66,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         sizes: { type: "array", items: { type: "string" }, description: "render every size (layout reflows)" },
         at: { type: "number", description: "seconds: which moment of a timed scene to capture for stills" },
         quality: { type: "number", description: "0-100 for lossy formats" },
+        variableFrameRate: { type: "boolean", description: "Allow fewer encoded pictures during static sections of MP4/WebM" },
         scale: { type: "number", description: "resolution multiplier, e.g. 0.5 for a fast draft" },
         name: { type: "string", description: "file name stem" },
       },
@@ -210,7 +211,7 @@ export function createAgentTools(studio: Studio, o: AgentToolsOptions = {}) {
           let first: { r: RenderResult; size?: string } | null = null;
           for (const size of sizes) {
             for (const format of formats) {
-              const r = await studio.render(input, { format: format as any, size, at: args.at, quality: args.quality, scale: args.scale });
+              const r = await studio.render(input, { format: format as any, size, at: args.at, quality: args.quality, scale: args.scale, variableFrameRate: args.variableFrameRate });
               first ??= { r, size };
               const stem = `${args.name ?? (("template" in (input as any) && (input as any).template) || "scene")}-${size ?? "default"}-${r.key.slice(0, 8)}`;
               files.push({ size: size ?? "default", ...(await save(r, stem)) });
@@ -274,7 +275,7 @@ export async function serveMcp(studio: Studio, o: AgentToolsOptions = {}) {
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
   const { ListToolsRequestSchema, CallToolRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
   const tools = createAgentTools(studio, o);
-  const server = new Server({ name: "optical", version: "0.1.0" }, { capabilities: { tools: {} }, instructions: "Brand-aware renderer. Call get_brand first, then preview → edit_scene → render." });
+  const server = new Server({ name: "optical", version: VERSION }, { capabilities: { tools: {} }, instructions: "Brand-aware renderer. Call get_brand first, then preview → edit_scene → render." });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: tools.definitions.map((t) => ({ name: t.name, description: t.description, inputSchema: t.input_schema })) }));
   server.setRequestHandler(CallToolRequestSchema, async (req: any) => {
     const r = await tools.call(req.params.name, req.params.arguments ?? {});

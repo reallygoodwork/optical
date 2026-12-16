@@ -110,3 +110,45 @@ test("validate does not flag $tokens inside text copy", async () => {
   const r = await validate({ size: "square", layers: [{ id: "copy", type: "text", text: "Costs $39 — $colors.nope is literal" }] }, brand);
   assert.equal(r.ok, true, JSON.stringify(r.errors));
 });
+
+test("every skipped frame matches its held picture, including nested and delayed motion", async () => {
+  const { prepare } = await import("../src/core/prepare.js");
+  const { compileFrame, frameSignature } = await import("../src/core/compile.js");
+  const { planHolds } = await import("../src/core/video.js");
+  const ps = await prepare({ duration: 8, fps: 30, layers: [
+    { type: "group", children: [
+      { type: "shape", start: 0.333, end: 6.61, enter: { preset: "fade", delay: 0.5 },
+        keyframes: [{ at: 2, x: 0 }, { at: 3.13, x: 140 }], exit: { preset: "drop", delay: 0.45 } },
+    ] },
+  ] }, brand, { probe: async () => { throw new Error("unexpected probe"); } });
+  const signature = (f: number) => frameSignature(compileFrame(ps, f / ps.fps, { video: () => null }), 0);
+  for (const from of [0, 51, 80]) {
+    const holds = planHolds(ps, from, ps.frames, true);
+    assert.ok(holds.length >= 3);
+    for (const { after, skip } of holds) {
+      const expected = signature(from + after);
+      for (let i = 1; i <= skip; i++) assert.equal(signature(from + after + i), expected);
+    }
+  }
+  assert.deepEqual(planHolds({ ...ps, css: ["@keyframes spin {}"] }, 0, ps.frames, true), []);
+});
+
+test("planner lifts isolated linear CSS motion and retains complex CSS and clipped video", async () => {
+  const { prepare } = await import("../src/core/prepare.js");
+  const { liftCssMotion } = await import("../src/core/css-motion.js");
+  const { planComposition, layerFrame } = await import("../src/core/planner.js");
+  const host = { probe: async () => ({ width: 640, height: 360, duration: 2, hasAudio: false, hasVideo: true }) };
+  const css = ".card{width:100px;height:60px;animation:slide 1s linear both}@keyframes slide{from{translate:0 0}to{translate:200px 100px}}";
+  const scene = { duration: 1, fps: 30, css, layers: [{ type: "node", html: '<div class="card"></div>' }] };
+  const ps = await prepare(scene, brand, host);
+  const plan = planComposition(liftCssMotion(ps), 0, 30, "browser")!;
+  const frame = (f: number) => layerFrame(plan, f, { video: () => null }, f * 1000 / 30).layers[0]!;
+  assert.equal(frame(0).key, frame(15).key);
+  assert.deepEqual([frame(15).x, frame(15).y], [100, 50]);
+  for (const other of [css.replace("linear", "ease"), css.replace("translate:0 0", "width:20px"), css + ".other{opacity:0}"]) {
+    const original = await prepare({ ...scene, css: other }, brand, host);
+    assert.equal(liftCssMotion(original), original);
+  }
+  const masked = await prepare({ duration: 1, layers: [{ type: "video", src: "clip", radius: 8 }] }, brand, host);
+  assert.equal(planComposition(masked, 0, 30, "browser"), undefined);
+});

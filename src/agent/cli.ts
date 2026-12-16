@@ -11,7 +11,7 @@ const HELP = `optical — brand-aware rendering for people and agents
 
 Usage:
   optical mcp      --brand brand.json [--out ./optical-out]        MCP server on stdio
-  optical render   <scene.json | template> --brand brand.json [-f png|jpeg|webp|gif|mp4|webm|svg|pdf] [--size story] [--props '{...}'] [-o file]
+  optical render   <scene.json | template> --brand brand.json [-f png|jpeg|webp|gif|mp4|webm|svg|pdf] [--size story] [--props '{...}'] [-o file] [--vfr]
   optical preview  <scene.json | template> --brand brand.json [--props '{...}'] [-o sheet.png]
   optical templates --brand brand.json
   optical serve    --brand brand.json [--port 3000]              HTTP endpoint (POST {action,...})
@@ -29,6 +29,7 @@ const { values, positionals } = parseArgs({
     port: { type: "string" },
     at: { type: "string" },
     scale: { type: "string" },
+    vfr: { type: "boolean" },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -66,6 +67,7 @@ switch (cmd) {
       format: (values.format ?? "png") as any,
       size: values.size,
       at: values.at ? Number(values.at) : undefined,
+      variableFrameRate: values.vfr,
       scale: values.scale ? Number(values.scale) : undefined,
     });
     const file = values.output ?? `out.${r.ext}`;

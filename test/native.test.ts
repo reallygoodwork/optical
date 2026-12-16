@@ -291,3 +291,30 @@ describe("native engine, OpenH264 encoder", { skip: !nativeAvailable() && "nativ
     assert.ok(out.bytes > 1000);
   });
 });
+
+test("native compositor keeps decoded picture-in-picture, RGBA sources and CSS motion aligned", { skip: !nativeAvailable() }, async () => {
+  const studio = createNativeStudio({ brand: await loadBrand("examples/brand/brand.json") });
+  studio.registerSource("tile", ({ width, height, frame }) => {
+    const pixels = new Uint8Array(width * height * 4);
+    for (let i = 0; i < pixels.length; i += 4) {
+      pixels[i] = 10 * frame;
+      pixels[i + 3] = 128;
+    }
+    return { width, height, data: pixels };
+  });
+  const scene = {
+    size: "480x270", duration: 1, fps: 24,
+    css: ".card{width:100px;height:60px;background:$colors.primary;animation:slide 1s linear both}@keyframes slide{from{translate:0 0}to{translate:200px 100px}}",
+    layers: [
+      { type: "video" as const, src: CLIP, width: 320, height: 180, position: "center" as const, margin: 0, volume: 0 },
+      { type: "node" as const, html: '<div class="card"></div>' },
+      { type: "source" as const, source: "tile", x: 300, y: 60, width: 100, height: 80 },
+    ],
+  };
+  studio.compositor = false;
+  const reference = await studio.render(scene, { format: "mp4", fresh: true });
+  studio.compositor = true;
+  const fast = await studio.render(scene, { format: "mp4", fresh: true });
+  const similarity = ssim(reference.data, fast.data, 24);
+  assert.ok(similarity >= 0.99, `SSIM ${similarity}`);
+});
