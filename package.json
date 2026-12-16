@@ -91,7 +91,7 @@
     "@takumi-rs/helpers": "^2.22.1",
     "@takumi-rs/wasm": "2.22.1",
     "mediabunny": "^1.66.2",
-    "takumi-pdf": "^0.21.2",
+    "takumi-pdf": "^0.21.3",
     "zod": "^4.1.0"
   },
   "optionalDependencies": {
