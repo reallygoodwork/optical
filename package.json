@@ -87,11 +87,11 @@
     "build:engine:permissive": "cargo build --release --no-default-features --manifest-path engine/Cargo.toml && cp engine/target/release/liboptical_engine.so engine/optical-engine.node"
   },
   "dependencies": {
-    "@takumi-rs/core": "2.22.1",
-    "@takumi-rs/helpers": "^2.22.1",
-    "@takumi-rs/wasm": "2.22.1",
+    "@takumi-rs/core": "2.23.2",
+    "@takumi-rs/helpers": "^2.23.2",
+    "@takumi-rs/wasm": "2.23.2",
     "mediabunny": "^1.66.2",
-    "takumi-pdf": "^0.21.2",
+    "takumi-pdf": "^0.22.2",
     "zod": "^4.1.0"
   },
   "optionalDependencies": {
