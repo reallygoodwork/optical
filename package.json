@@ -95,7 +95,7 @@
     "zod": "^4.1.0"
   },
   "optionalDependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@myriaddreamin/typst-ts-node-compiler": "^0.7.0"
   },
   "devDependencies": {
